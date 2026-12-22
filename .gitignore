@@ -55,6 +55,7 @@ serviceAccount*.json
 .netrc
 
 # Build outputs and framework caches
+/apps/server/src/generated/
 build/
 dist/
 out/

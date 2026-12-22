@@ -1,13 +1,6 @@
 {
-  "compilerOptions": {
-    "target": "ES2023",
-    "module": "NodeNext",
-    "strict": true,
-    "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
-    "noEmit": true,
-    "types": ["node"],
-    "verbatimModuleSyntax": true
-  },
-  "include": ["scripts/**/*.ts", "tests/**/*.ts"]
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "noEmit": true, "types": ["node", "emscripten"] },
+  "include": ["scripts/**/*.ts", "tests/**/*.ts", "apps/**/*.ts", "packages/shared/src/**/*.ts", "prisma.config.ts"],
+  "exclude": ["**/dist", "**/node_modules"]
 }

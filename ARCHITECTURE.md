@@ -1,6 +1,18 @@
-# Proposed architecture
+# Twiggy Genie architecture
 
-This document describes planned behavior. No application, database, SDK integration or deployment exists yet.
+## Implemented foundation
+
+The strict TypeScript workspaces include an Express server, shared types and currency conversion, and an empty web shell. The server validates configuration with Zod. It generates request IDs, sets security headers, restricts browser origins, limits JSON bodies and centralizes errors. Logs allow only event names, request IDs, durations, status and timestamps. Shutdown drains HTTP connections and disconnects Prisma. Liveness is independent of PostgreSQL. Readiness uses a bounded query through the Prisma 7 PostgreSQL adapter.
+
+The [schema](apps/server/prisma/schema.prisma) and [migration](apps/server/prisma/migrations/20261222000000_initial/migration.sql) define the 14 models below. Their presence does not implement the associated features. PostgreSQL enforces references, unique keys, ranges and positive amounts. All currency columns store integer paise. Order items store a name, restaurant, price, quantity and snapshot independent of later catalog edits.
+
+Development writes require a direct TLS Neon endpoint, separately configured host and database pins, and a live database and role match. The operator must verify the branch in Neon. A hostname alone cannot prove its purpose. The migration launcher targets only `twiggy_dev`. Tests and rehearsals create `twiggy_test` in separate ephemeral PGlite databases. No test connects to the hosted catalog.
+
+The loader validates both catalog formats, preserves IDs, description text and original spice values, then inserts restaurants before dishes. Parameterized batches and the final field-by-field readback share one PostgreSQL transaction. Exact matches are skipped and drift rolls back. Seed and runtime do not consume evaluation records. See [setup](README.md) for commands and private acquisition.
+
+## Planned application
+
+The following service flows, user-facing features and deployment describe the intended system. Only the foundation above is implemented.
 
 ## Approved engineering defaults
 
@@ -46,7 +58,7 @@ One Node.js server hosts Express, MCP, agent and a restartable worker. Genie con
 
 Use npm workspaces, select compatible stable releases during implementation, check SDK signatures against installed types and pin the resolved tree in the lockfile.
 
-## Proposed data model
+## Database relationships and future service rules
 
 ```mermaid
 erDiagram
@@ -72,7 +84,9 @@ erDiagram
 - Unique normalized login, bcrypt hash and session revision on User. One profile with city, diet, allergens, optional budget and policy revision. Address carries owner, coordinates and revision. Keep immutable order address snapshots independent of later edits. Retain referenced address IDs via soft deletion.
 - String catalog primary keys retain source IDs. Keep raw descriptions intact in storage. Index city and cuisine, dish restaurant ID and owner/time lookups. Unique cart per user and cart/dish pair per line. Require positive integral quantities and a monotonic cart version.
 - OrderConfirmation stores token digest, owner, cart and policy revisions, destination snapshot, canonical sorted lines with quantities and unit prices, total, expiry, channel and consent evidence. Unique order per confirmation. OrderItem preserves name and price snapshots. Order stores status and next due time. Events have unique order/sequence and transition timestamps.
-- Conversation stores active constraints and pending preview reference. Message stores role, sequence and validated source turn IDs. Persist only consented preference keys with user controls. Separate editable preferences from binding dietary restrictions. Scope all relations by authenticated owner, including joins and subscriptions.
+- Conversation stores active constraints and a pending preview reference. Message stores role, sequence and content. Persist only consented preference keys with user controls. Separate editable preferences from binding dietary restrictions. Scope all relations by authenticated owner, including joins and subscriptions.
+
+Future services must enforce one restaurant per cart, ownership across related rows, version increments, valid JSON snapshot shapes, policy checks, expiry and consent. They must atomically consume a confirmation, create matching immutable order snapshots and append events in valid sequence. Foreign keys alone cannot enforce these rules.
 
 ## API and authentication boundaries
 
