@@ -95,12 +95,14 @@ All commerce routes use the authenticated bearer identity. Monetary values in JS
 | GET /api/restaurants/:id/menu | Restaurant ID and filters | 200 restaurant and paginated dishes |
 | GET /api/cart | None | 200 current basket |
 | PATCH /api/cart | addressId | 200 basket with owned delivery selection |
+| PATCH /api/cart/constraints | Any of diet, allergens, budget, maxEta | 200 basket after tightening checkout restrictions |
+| POST /api/cart/constraints/reset | Current version and account password, direct user action only | 200 basket with temporary limits cleared |
 | POST /api/cart/items | dishId, optional restaurantId and quantity (default 1) | 200 updated basket |
 | PATCH /api/cart/items/:id | Dish ID and absolute quantity | 200 updated basket |
 | DELETE /api/cart/items/:id | Dish ID | 200 updated basket |
 | DELETE /api/cart | None | 200 empty basket |
-| POST /api/orders/preview | Optional addressId and budget | 200 itemized preview, destination, confirmationId, expiresAt and additionalConfirmationRequired |
-| POST /api/orders | confirmationId only | 201 order receipt |
+| POST /api/orders/preview | Optional addressId, diet, allergens, budget and maxEta | 200 itemized preview, destination, confirmationId, expiresAt and additionalConfirmationRequired |
+| POST /api/orders | confirmationId only | 201 order receipt or 202 additional approval required |
 | GET /api/orders | limit and offset | 200 recent orders first |
 | GET /api/orders/:id | Order ID | 200 receipt with current status and event history |
 | POST /api/orders/:id/cancel | Empty body | 200 cancelled receipt |
@@ -117,9 +119,25 @@ POST /api/orders/preview   {"budget":350}
 POST /api/orders           {"confirmationId":"<issued-after-preview>"}
 ```
 
-Review the actual preview before submitting its ID. Never log or share it. Each cart holds one restaurant and 1–99 units per dish. A search budget filters individual dishes. An explicit preview budget caps the whole basket. The saved profile budget is a preference. A missing diet or profile city blocks food selection. A missing or out-of-city address prevents checkout. ETA is null without a matching destination, and ETA filtering or sorting requires one.
+### Safety and checkout
 
-Preview creates no order. A replacement preview, material cart edit or five-minute expiry makes the prior ID unusable. The server rechecks ownership, profile, prices, safety and address at placement. Orders above INR 2,000 remain blocked pending additional consent support. A 409 indicates a state conflict such as stale confirmation or a closed venue. Foreign addresses and orders return 404.
+Each cart holds one restaurant and 1–99 units per dish. A missing diet or profile city blocks food selection. Missing or out-of-city destinations block checkout. ETA is null without a matching destination. ETA limits and sorting require a destination.
+
+GET filters narrow the current results only. Record hard requirements before discovery with `PATCH /api/cart/constraints`, for example `{"diet":"jain","allergens":["soy"],"budget":350,"maxEta":35}`. Preview can also establish limits. These survive omitted fields, rejected previews, quantity edits and clearing the cart. Checkout combines the narrowest diet, all excluded allergens and lowest limits. See the [policy matrix](ARCHITECTURE.md#checkout-policy). An empty allergen list makes no guarantee about cross-contamination.
+
+Cart and preview responses report `eligible`, `violations`, `warnings` and temporary `constraints`. A hard budget covers the whole order including fees. A 409 `budget_exceeded` includes `details.total` and `details.budget` in INR. An exceeded profile preference yields `default_budget_exceeded` with the preference and total. Ask whether to adjust the basket. Never remove items automatically.
+
+A successful order ends temporary restrictions. Earlier relaxation requires the owner's password and current cart version through the reset route (five attempts per minute per IP). Keep passwords outside chat and tool inputs. Reset leaves permanent restrictions intact. Passwordless evaluation identities can start over with a fresh identity.
+
+Review the preview before submitting its ID. Never log or share it. A new preview, material edit or five-minute expiry invalidates the old ID. The service checks prices, eligibility and address again before placement. A state conflict returns 409. Foreign addresses and orders return 404.
+
+1. Submit `POST /api/orders` with `{"confirmationId":"<preview-id>"}`. Through INR 2,000 this returns 201 with the receipt.
+2. Above INR 2,000 the first valid submission returns 202 with `code` set to `additional_confirmation_required`, `additionalConfirmationRequired` true, the original expiry, itemized basket, destination, exact total, ETA and a **new** `confirmationId`. No order exists yet.
+3. Show the challenge and obtain separate approval. Submit `{"confirmationId":"<new-id>"}` to the same route for a 201 receipt. Never automate the second submission. An expired challenge requires a fresh preview.
+
+### Optional database contention check
+
+After building, run `node --env-file=.env --import tsx scripts/db/contention.ts` only against a verified direct Neon development branch with permission to create disposable schemas. This separate check creates synthetic rows under a fresh random schema, requires simultaneous PostgreSQL lock waits on two independent connections and removes its own schema. The regular test suite and hosted checks require no Neon access.
 
 Set `TRAVEL_SPEED_KMH` (default 20) and `ORDER_STEP_SECONDS` (default 15) in the runtime environment. The demo simulator advances through PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY and DELIVERED. Only PLACED and ACCEPTED may be cancelled. See [architecture](ARCHITECTURE.md) for timing, recovery and transaction boundaries.
 

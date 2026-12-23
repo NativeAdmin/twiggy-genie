@@ -51,7 +51,7 @@ export function createApp(config: Pick<Settings, 'CORS_ORIGINS' | 'JSON_LIMIT_BY
   const errors: ErrorRequestHandler = (err, _req, res, _next) => {
     if (err instanceof ApiError) {
       if (err.status === 401) res.set('WWW-Authenticate', 'Bearer')
-      res.status(err.status).json({ error: err.code, requestId: res.locals.requestId })
+      res.status(err.status).json({ error: err.code, details: err.details, requestId: res.locals.requestId })
       return
     }
     if (err instanceof ZodError) {

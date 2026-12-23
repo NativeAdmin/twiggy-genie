@@ -28,7 +28,18 @@ export type Filters = z.infer<typeof filters>
 export const add = z.strictObject({ dishId, restaurantId: restaurantId.optional(), quantity: quantity.default(1) })
 export const update = z.strictObject({ quantity })
 export const select = z.strictObject({ addressId: id })
-export const preview = z.strictObject({ addressId: id.optional(), budget: budget.optional() })
+export const limits = z.strictObject({
+  diet: diet.optional(), allergens: allergens.optional(), budget: budget.optional(),
+  maxEta: z.int().positive().max(2147483647).optional(),
+})
+export const preview = limits.extend({ addressId: id.optional() })
+export const tighten = limits.refine(value => Object.keys(value).length > 0)
+export const reset = z.strictObject({ version: z.int().nonnegative(), password:
+  z.string().min(1).refine(p => Buffer.byteLength(p) <= 72 && !p.includes('\0')) })
 export const place = z.strictObject({ confirmationId: z.string().regex(/^[A-Za-z0-9_-]{43}$/) })
 export const empty = z.strictObject({})
-export const storedCart = z.object({ addressId: id.optional() })
+export const storedCart = z.strictObject({
+  addressId: id.optional(), diet: diet.optional(), allergens: allergens.optional(),
+  budget: z.int().positive().max(2147483647).optional(), maxEta: limits.shape.maxEta,
+})
+export type Limits = z.infer<typeof storedCart>

@@ -6,13 +6,13 @@ The strict TypeScript workspaces include an Express server, shared types and cur
 
 The [schema](apps/server/prisma/schema.prisma) and [migration](apps/server/prisma/migrations/20261222000000_initial/migration.sql) define the 14 models below. Their presence does not implement the associated features. PostgreSQL enforces references, unique keys, ranges and positive amounts. All currency columns store integer paise. Order items store a name, restaurant, price, quantity and snapshot independent of later catalog edits.
 
-Development writes require a direct TLS Neon endpoint, separately configured host and database pins, and a live database and role match. The operator must verify the branch in Neon. A hostname alone cannot prove its purpose. The migration launcher targets only `twiggy_dev`. Tests and rehearsals create `twiggy_test` in separate ephemeral PGlite databases. No test connects to the hosted catalog.
+Development writes require a direct TLS Neon endpoint, separately configured host and database pins, and a live database and role match. The operator must verify the branch in Neon. A hostname alone cannot prove its purpose. The migration launcher targets only `twiggy_dev`. Tests and rehearsals create `twiggy_test` in separate ephemeral PGlite databases. Hosted CI uses synthetic fixtures only. The opt-in contention runner uses its own disposable development schema.
 
 The loader validates both catalog formats, preserves IDs, description text and original spice values, then inserts restaurants before dishes. Parameterized batches and the final field-by-field readback share one PostgreSQL transaction. Exact matches are skipped and drift rolls back. Seed and runtime do not consume evaluation records. See [setup](README.md) for commands and private acquisition.
 
 ### Implemented identity boundary
 
-The identity migration adds nullable display names, address cities, a partial unique index for active defaults and an evaluation-account marker. PostgreSQL permits a null password hash only for evaluation accounts. Signup can leave city and diet unset until edited. Future commerce must ask for missing safety information. Unset diet grants no permission to infer unrestricted food choices.
+The identity migration adds nullable display names, address cities, a partial unique index for active defaults and an evaluation-account marker. PostgreSQL permits a null password hash only for evaluation accounts. Signup can leave city and diet unset until edited. Commerce blocks food selection when safety information is missing. Unset diet grants no permission to infer unrestricted food choices.
 
 Passwords use bcrypt cost 12. Unknown-account attempts run a dummy comparison. The shared resolver verifies HS256, issuer, audience, expiry, subject, token kind and revision before loading an identity from PostgreSQL. Logout increments the account revision and revokes all sessions. Tokens last an hour. Future MCP handlers must use the same resolver and enforce tool scopes. No MCP transport or future resource access is implemented here.
 
@@ -26,9 +26,28 @@ The Express router verifies the bearer token and parses strict Zod input. Catalo
 
 - Discovery reads the city catalog and filters matching dishes in memory for this dataset size. It intersects requested diet with the profile, combines allergen exclusions and never uses descriptions in decisions. Availability follows the stored open flag, including overnight venues. Hours are metadata. A dish inherits availability from its restaurant.
 - Haversine distance uses a 6,371 km Earth radius. Add the longest line preparation time once, irrespective of quantity, to travel minutes rounded upward. Travel minutes equal distance in km times 60 divided by configurable km/h (default 20). This deterministic estimate has no traffic feed.
-- An owned cart stores its optional selected address ID in the existing constraints JSON. Every successful edit advances the version and invalidates active confirmations. A deleted selection needs explicit replacement. Versioning, the unique dish line and serializable transactions prevent lost cart changes. Retry serialization or uniqueness conflicts up to three times.
-- A preview binds owner, WEB channel, policy revision, cart ID and version, sorted quantities and prices, total, address snapshot and revision. Only a SHA-256 digest of 32 random bytes encoded as a token is stored. Reprice and recheck before conditional consumption. In one transaction consume, snapshot, append PLACED and finalize the cart. Unique order keys protect both confirmation and cart version. Above INR 2,000 return a conflict until separate high-value approval is defined. The later Genie consent gate is still required.
+- An owned cart stores temporary checkout constraints and its optional selected address ID in JSON. Every successful edit advances the version and invalidates active confirmations. A deleted selection needs explicit replacement. Versioning, the unique dish line and serializable transactions prevent lost cart changes. Retry serialization or uniqueness conflicts up to three times.
+- A preview binds owner, WEB channel, policy revision, cart ID and version, sorted quantities and prices, total, address snapshot and revision. Only a SHA-256 digest of 32 random bytes encoded as a token is stored. Reprice and recheck before conditional consumption. In one transaction consume, snapshot, append PLACED and finalize the cart. Unique order keys protect both confirmation and cart version. Above INR 2,000 rotate the token and require an additional submission. The later Genie consent gate is still required.
 - The demo worker checks up to 50 due orders each second. Each transition uses a conditional status update and a unique sequence event in one transaction. The next deadline derives from the preceding deadline. After downtime, due events catch up in order. Tracking and cancellation also reconcile overdue transitions. History reads the last persisted states. Only PLACED and ACCEPTED may become CANCELLED. Both terminal states have no next deadline.
+
+### Checkout policy
+
+The shared policy module runs during discovery, menu filtering, whole-cart assessment and both checkout stages. A direct ID skips no checks. Add and quantity writes roll back on policy violations. Cart reads always compute current eligibility. Removal remains available for unsafe items. A profile update increments its policy revision and revokes outstanding confirmations in the same transaction.
+
+| Diet | Allowed structured classifications |
+|---|---|
+| jain | veg with jainFriendly true |
+| veg | veg |
+| eggetarian | veg and egg |
+| nonveg | veg, egg and nonveg |
+
+The sets are nested, so the narrower diet enforces both. Exclude any overlap with normalized peanut, tree_nut, dairy, gluten, soy, egg or shellfish from either source. Missing diet or city blocks selection. Empty arrays mean no listed allergens. Unknown cross-contact risk remains.
+
+The temporary scope is the owned checkout, shared across turns and tabs. Validate writes with strict Zod schemas. Intersect saved and incoming constraints, union allergen exclusions, minimize budget in paise and ETA in minutes. Plain GET filters are ephemeral. The future agent must persist applicable requirements before acting. A tighter preview persists even if the resulting basket is over budget. A material change increments the version and invalidates previews. A lower profile budget warns without changing the basket. An explicit limit blocks purchase. Successful placement clears temporary constraints. A separate password-verified, version-checked owner action permits an earlier reset. Keep reset and persistent profile writes out of the tool surface.
+
+Treat all catalog names, descriptions and eventual tool text as untrusted display data. Only REST details include the description, tagged `descriptionTrust: untrusted_display_only`. Discovery, menu, cart and receipt projections omit it. Never feed free text into address selection, ownership, eligibility, pricing or consent. Future adapters must mark display strings untrusted, escape them when rendering and keep unnecessary text and raw capabilities out of model context. Detection heuristics are for offline review only.
+
+The optional contention runner creates a random schema on the pinned development target. A control connection holds the relevant confirmation or order row. Two distinct Prisma sessions must both appear in PostgreSQL blocking observations before release. Check committed effects after racing placements, edits, policy tightening and cancellation versus catch-up. This complements single-connection PGlite tests. It does not measure sustained load.
 
 ## Planned application
 
@@ -106,7 +125,7 @@ erDiagram
 - OrderConfirmation stores token digest, owner, cart and policy revisions, destination snapshot, canonical sorted lines with quantities and unit prices, total, expiry, channel and consent evidence. Unique order per confirmation. OrderItem preserves name and price snapshots. Order stores status and next due time. Events have unique order/sequence and transition timestamps.
 - Conversation stores active constraints and a pending preview reference. Message stores role, sequence and content. Persist only consented preference keys with user controls. Separate editable preferences from binding dietary restrictions. Scope all relations by authenticated owner, including joins and subscriptions.
 
-The commerce services enforce single-restaurant carts, ownership, cart revisions, dietary checks, expiration, atomic checkout and ordered events. Later phases must bind temporary conversational constraints and authenticated consent evidence across channels.
+The commerce services enforce single-restaurant carts, ownership, cart revisions, dietary checks, expiration, atomic checkout and ordered events. Later phases must map conversation turns to checkout constraints and bind verified user consent across channels.
 
 ## API and authentication boundaries
 
@@ -146,11 +165,13 @@ sequenceDiagram
   C-->>G: Preview via MCP
   G-->>U: Show items, address, total and expiry
   U->>G: Later explicit approval
+  G->>S: place_order with preview ID
   opt High-value order
+    S-->>G: Additional challenge, no order
     G-->>U: Request separate high-value approval
     U->>G: Additional explicit approval
+    G->>S: place_order with rotated ID
   end
-  G->>S: place_order with server-held ID
   S->>C: Verify consent and commit once
   C-->>G: Persisted result via MCP
   G-->>U: Verified receipt
@@ -172,22 +193,21 @@ Proposed deterministic fallback for evaluation accounts only: take the arithmeti
 
 ```mermaid
 stateDiagram-v2
-  [*] --> Pending : valid preview
-  Pending --> ExtraRequired : first approval above threshold
-  Pending --> Ready : ordinary approval
-  ExtraRequired --> Ready : separate high-value approval
-  Ready --> Consumed : atomic placement
-  Pending --> Invalid : change or expiry
-  ExtraRequired --> Invalid : change or expiry
-  Ready --> Invalid : change or expiry
+  [*] --> Pending : eligible preview
+  Pending --> Additional : above INR 2000 and first valid submission
+  Pending --> Consumed : at most INR 2000 and valid submission
+  Additional --> Consumed : valid rotated ID
+  Pending --> Invalid : expiry, replacement or material change
+  Additional --> Invalid : expiry, replacement or material change
   Invalid --> [*]
   Consumed --> [*]
 ```
 
-- Measure expiry using server time. Generate 32 cryptographically random bytes and persist a digest. Keep the raw Genie ID in short-lived protected server session state outside model context. If lost, require a new preview. Return the issued ID to the authenticated external client as required.
-- Bind user, channel, cart version, items, quantities, prices, total, address revision and effective constraints. Invalidate on replacement, relevant edits, changed eligibility or expiry. Never accept model-generated IDs. For Genie, record an authenticated, distinct user event after preview display, tied to the active conversation and preview. Accept a dedicated control or unambiguous explicit affirmative reply. Deny ambiguous or replayed turns. For high-value orders require another distinct explicit user event after the extra prompt. Keep placement unavailable until approved and recheck in backend code.
-- Diagram shows Genie consent. External MCP must support preview then placement using the issued ID. Confirm whether presenting that ID constitutes ordinary approval and how additional high-value consent is represented. Do not impose a new evaluator tool or guess a flag. Block release of unresolved high-value behavior.
-- Within one transaction lock the owned cart, confirmation and relevant mutable policy, address and catalog rows in consistent order. Recompute eligibility and totals, compare bindings and require unexpired unused state. Conditionally consume once, insert order, lines and initial event, clear cart and increment version. Roll back together on any failure. Enforce unique confirmation and unique cart/version on orders to cover concurrent previews. Reject missing, invalid, foreign, expired, stale or replayed IDs.
+Each stage uses a fresh 32-byte random capability. Persist only its digest. The first high-value submission conditionally replaces that digest on the original confirmation row and changes the stored stage. Keep the five-minute deadline. There is no boolean approval or new order at that step. Both stages verify owner, WEB channel, cart version, ordered lines and prices, address snapshot and revision, profile revision, temporary limits, catalog revisions, ETA, total and eligibility. Expiry is exclusive. A missing or obsolete binding fails closed. A detected mismatch revokes the preview.
+
+The only order writer conditionally consumes the live digest inside a serializable transaction that inserts the order, immutable lines, destination and initial event and clears the purchased cart. Failed writes roll everything back. Unique confirmation and cart/version keys backstop replay. Competing edits either commit first and invalidate approval or apply to the subsequent cart.
+
+This verifies stages and possession of server-issued material. It cannot prove a human approved a request. Future MCP must preserve preview_order and place_order, propagate the challenge and bind channel and identity. Confirm the external response mapping before release. Genie must keep IDs server-side, display each summary, then require a distinct authenticated user event tied to that stage before submission. Ignore automated retries, ambiguous answers, catalog instructions and model assertions of consent. Test real tool calls and adversarial conversations once the agent exists.
 
 ### Lifecycle and tracking
 

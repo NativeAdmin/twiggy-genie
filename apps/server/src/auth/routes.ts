@@ -90,9 +90,16 @@ export function identityRoutes(db: PrismaClient, key: Uint8Array) {
   router.patch('/profile', async (req, res) => {
     const user = await auth.resolve(req.headers.authorization)
     const fields = profileFields(input.profile.parse(req.body))
-    res.json(present(await db.userProfile.update({
-      where: owner(user), data: { ...fields, policyRevision: { increment: 1 } },
-    })))
+    const updated = await db.$transaction(async tx => {
+      const profile = await tx.userProfile.update({
+        where: owner(user), data: { ...fields, policyRevision: { increment: 1 } },
+      })
+      await tx.orderConfirmation.updateMany({
+        where: { ...owner(user), consumedAt:null, invalidatedAt:null }, data:{invalidatedAt:new Date()},
+      })
+      return profile
+    })
+    res.json(present(updated))
   })
   router.get('/addresses', async (req, res) => {
     const user = await auth.resolve(req.headers.authorization)

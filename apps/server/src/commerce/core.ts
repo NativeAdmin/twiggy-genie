@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient, UserProfile, Dish, Diet } from '../generated/client.js'
+import type { Prisma, PrismaClient } from '../generated/client.js'
 import { ApiError, owner, type Identity } from '../auth/identity.js'
 
 export type Context = {
@@ -25,26 +25,6 @@ export function etaMinutes(from: Point, to: Point, prep: number, speed = 20) {
 }
 
 export const inr = (paise: number) => paise / 100
-
-function allows(diet: Diet, d: Dish) {
-  switch (diet) {
-    case 'jain': return d.vegType === 'veg' && d.jainFriendly
-    case 'veg': return d.vegType === 'veg'
-    case 'eggetarian': return d.vegType !== 'nonveg'
-    case 'nonveg': return true
-  }
-}
-
-export function compatible(p: UserProfile, d: Dish, extra?: { diet?: Diet | undefined, allergens?: string[] | undefined }) {
-  return Boolean(p.diet && allows(p.diet, d) && (!extra?.diet || allows(extra.diet, d))
-    && !d.allergens.some(a => p.allergens.includes(a) || extra?.allergens?.includes(a)))
-}
-
-export async function policy(tx: Tx, user: Identity) {
-  const p = await tx.userProfile.findUnique({ where: owner(user) })
-  if (!p?.diet || !p.city) throw new ApiError(409, 'complete_profile')
-  return p
-}
 
 export async function destination(tx: Tx, user: Identity, addressId?: string, tolerateDeleted = false) {
   const address = await tx.address.findFirst({

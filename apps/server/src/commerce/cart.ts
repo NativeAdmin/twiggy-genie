@@ -2,10 +2,12 @@ import { createHash, randomBytes } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Cart, Dish, Prisma } from '../generated/client.js'
 import { owner, ApiError, type Identity } from '../auth/identity.js'
-import { atomic, compatible, destination, etaMinutes, inr, policy, type Context, type Tx } from './core.js'
+import { atomic, destination, etaMinutes, inr, type Context, type Tx } from './core.js'
 import { restaurantInfo } from './catalog.js'
 import { readOrder } from './orders.js'
-import { storedCart } from './input.js'
+import { storedCart, type Limits } from './input.js'
+import { evaluate, intersect } from './policy.js'
+import bcrypt from 'bcrypt'
 
 const digest = (token: string) => createHash('sha256').update(token).digest('hex')
 const graph = { items: { orderBy: { dishId: 'asc' }, include: {
@@ -19,9 +21,6 @@ type Change =
   | { kind: 'clear' }
   | { kind: 'address', addressId: string }
 
-function selected(cart: Cart) {
-  return storedCart.parse(cart.constraints ?? {}).addressId
-}
 function load(tx: Tx, user: Identity) {
   return tx.cart.upsert({ where: owner(user), create: owner(user), update: {}, include: graph })
 }
@@ -31,11 +30,11 @@ async function invalidate(tx: Tx, cart: Cart, now: Date) {
     data: { invalidatedAt: now },
   })
 }
-async function bump(tx: Tx, cart: Cart, now: Date, addressId?: string) {
+async function bump(tx: Tx, cart: Cart, now: Date, constraints?: Limits) {
   await invalidate(tx,cart,now)
   await tx.cart.update({
     where: { id: cart.id, userId: cart.userId, version: cart.version },
-    data: { version: { increment: 1 }, ...(addressId && { constraints: { addressId } }) },
+    data: { version: { increment: 1 }, ...(constraints && { constraints }) },
   })
 }
 function checkQuantity(q: number) {
@@ -49,28 +48,68 @@ function line(dish: Dish, quantity: number) {
 
 async function summary(tx: Tx, ctx: Context, user: Identity, cart: Basket, addressId?: string) {
   // Keep a cart editable after deleting a selection. Never silently switch destinations.
-  const address = await destination(tx,user,addressId ?? selected(cart), addressId === undefined)
+  const limits = storedCart.parse(cart.constraints ?? {})
+  const profile = await tx.userProfile.findUnique({ where: owner(user) })
+  const address = await destination(tx,user,addressId ?? limits.addressId, addressId === undefined)
   const restaurant = cart.items[0]?.dish.restaurant
   const items = cart.items.map(i => line(i.dish,i.quantity))
   const total = items.reduce((sum,i) => sum + i.subtotalPaise, 0)
   if (!Number.isSafeInteger(total) || total > 2147483647) throw new ApiError(409, 'amount_out_of_range')
   const eta = restaurant && address && restaurant.city === address.city
     ? etaMinutes(restaurant,address,Math.max(...cart.items.map(i => i.dish.prepMinutes)),ctx.speed) : null
+  const assessment = evaluate(profile,limits,cart.items.map(i => i.dish),total,eta)
+  const { violations } = assessment
+  if (cart.items.some(i => i.dish.restaurantId !== restaurant?.id)) violations.push('mixed_restaurants')
+  if (cart.items.some(i => !i.dish.restaurant.isOpen)) violations.push('restaurant_closed')
+  const blockers = [...violations]
+  if (!items.length) blockers.push('empty_cart')
+  if (!address && !blockers.includes('delivery_address_required')) blockers.push('delivery_address_required')
+  if (address && restaurant && eta === null) blockers.push('outside_delivery_city')
   return {
-    address, restaurant, items, total, eta,
-    view: { version: cart.version, address, restaurant: restaurant ? restaurantInfo(restaurant) : null,
+    address, restaurant, items, total, eta, violations, policyRevision: profile?.policyRevision,
+    binding: { limits, eta, diet: profile?.diet ?? null, allergens: profile?.allergens ?? [],
+      preference: profile?.budgetPaise ?? null, restaurantRevision: restaurant?.updatedAt.toISOString() ?? null,
+      dishRevisions: cart.items.map(i => i.dish.updatedAt.toISOString()) },
+    view: { ...assessment, violations: blockers, eligible: !blockers.length, version: cart.version, address, restaurant: restaurant ? restaurantInfo(restaurant) : null,
       items: items.map(({unitPricePaise,subtotalPaise,...rest}) => ({
         ...rest, unitPrice: inr(unitPricePaise), subtotal: inr(subtotalPaise),
       })), total: inr(total), deliveryFee: 0, etaMinutes: eta },
   }
 }
 
-function safeItems(cart: Basket, p: Awaited<ReturnType<typeof policy>>) {
-  for (const { dish } of cart.items) {
-    if (dish.restaurantId !== cart.items[0]?.dish.restaurantId) throw new ApiError(409,'mixed_restaurants')
-    if (!dish.restaurant.isOpen) throw new ApiError(409,'restaurant_closed')
-    if (!compatible(p,dish)) throw new ApiError(409,'diet_or_allergen_conflict')
-  }
+type Summary = Awaited<ReturnType<typeof summary>>
+function enforce(order: Summary) {
+  const code = order.violations[0]
+  if (code) throw new ApiError(409,code,code === 'budget_exceeded'
+    ? { total: inr(order.total), budget: order.view.constraints.budget! } : undefined)
+}
+
+// The only model-facing write operation for constraints is monotone tightening.
+async function applyLimits(tx: Tx, ctx: Context, user: Identity, extra: Limits) {
+  const cart = await load(tx,user)
+  const current = storedCart.parse(cart.constraints ?? {})
+  const next = intersect(current,storedCart.parse(extra))
+  if (isDeepStrictEqual(current,next)) return cart
+  await bump(tx,cart,ctx.now(),next)
+  return load(tx,user)
+}
+
+export function tightenLimits(ctx: Context, user: Identity, limits: Limits) {
+  return atomic(ctx, async tx => (await summary(tx,ctx,user,await applyLimits(tx,ctx,user,limits))).view)
+}
+
+// Owner-only REST action. Never expose credentials or this action to a tool.
+export async function resetLimits(ctx: Context, user: Identity, version: number, password: string) {
+  const account = await ctx.db.user.findUnique({where:{id:user.id},select:{passwordHash:true}})
+  if (!account?.passwordHash || !await bcrypt.compare(password,account.passwordHash))
+    throw new ApiError(403,'reauthentication_required')
+  return atomic(ctx,async tx => {
+    const cart = await load(tx,user)
+    if (cart.version !== version) throw new ApiError(409,'concurrent_change')
+    const {addressId} = storedCart.parse(cart.constraints ?? {})
+    await bump(tx,cart,ctx.now(),addressId ? {addressId} : {})
+    return (await summary(tx,ctx,user,await load(tx,user))).view
+  })
 }
 
 export function viewCart(ctx: Context, user: Identity) {
@@ -106,28 +145,36 @@ export function mutateCart(ctx: Context, user: Identity, change: Change) {
         await tx.cartItem.upsert({ where, create: { cartId, dishId, quantity }, update: { quantity } })
       }
     }
-    await bump(tx,cart,ctx.now(),addressId)
-    const updated = await load(tx,user)
-    if (change.kind === 'add' || change.kind === 'set') safeItems(updated,await policy(tx,user))
-    return (await summary(tx,ctx,user,updated)).view
+    const limits = storedCart.parse(cart.constraints ?? {})
+    await bump(tx,cart,ctx.now(),addressId ? { ...limits,addressId } : limits)
+    const updated = await summary(tx,ctx,user,await load(tx,user))
+    if (change.kind === 'add' || change.kind === 'set') enforce(updated)
+    return updated.view
   })
 }
 
 async function checkout(tx: Tx, ctx: Context, user: Identity, cart: Basket, addressId?: string) {
   if (!cart.items.length) throw new ApiError(409,'empty_cart')
-  const p = await policy(tx,user)
-  safeItems(cart,p)
   const result = await summary(tx,ctx,user,cart,addressId)
+  enforce(result)
   if (!result.address) throw new ApiError(409,'delivery_address_required')
   if (!result.restaurant || result.eta === null) throw new ApiError(409,'outside_delivery_city')
-  return { ...result, address: result.address, restaurant: result.restaurant, eta: result.eta, policyRevision: p.policyRevision }
+  return { ...result, address: result.address, restaurant: result.restaurant, eta: result.eta,
+    policyRevision: result.policyRevision! }
 }
 
-export function previewOrder(ctx: Context, user: Identity, addressId?: string, budgetPaise?: number) {
-  return atomic(ctx, async tx => {
-    const cart = await load(tx,user)
-    const order = await checkout(tx,ctx,user,cart,addressId)
-    if (budgetPaise !== undefined && order.total > budgetPaise) throw new ApiError(409,'budget_exceeded')
+const highValue = (paise: number) => paise > 200000
+export async function previewOrder(ctx: Context, user: Identity, input: Limits = {}) {
+  const result = await atomic(ctx, async tx => {
+    const {addressId, ...limits} = storedCart.parse(input)
+    const cart = await applyLimits(tx,ctx,user,limits)
+    // A rejected preview must still commit tighter limits and revoke older previews.
+    let order
+    try { order = await checkout(tx,ctx,user,cart,addressId) }
+    catch (error) {
+      if (error instanceof ApiError) return error
+      throw error
+    }
     const confirmationId = randomBytes(32).toString('base64url')
     const now = ctx.now()
     const expiresAt = new Date(now.getTime() + 300000)
@@ -137,14 +184,16 @@ export function previewOrder(ctx: Context, user: Identity, addressId?: string, b
       digest: digest(confirmationId), addressId: order.address.id, addressRevision: order.address.revision,
       destination: order.address, items: order.items, policyRevision: order.policyRevision,
       totalPaise: order.total, createdAt: now, expiresAt,
-      constraints: { budgetPaise: budgetPaise ?? null, eta: order.eta },
+      constraints: { ...order.binding, stage: 'preview' },
     } })
-    return { ...order.view, confirmationId, expiresAt, additionalConfirmationRequired: order.total > 200000 }
+    return { ...order.view, confirmationId, expiresAt, additionalConfirmationRequired: highValue(order.total) }
   })
+  if (result instanceof ApiError) throw result
+  return result
 }
 
-export function placeOrder(ctx: Context, user: Identity, confirmationId: string) {
-  return atomic(ctx, async tx => {
+export async function placeOrder(ctx: Context, user: Identity, confirmationId: string) {
+  const result = await atomic(ctx, async tx => {
     const invalid = new ApiError(409, 'invalid_confirmation')
     const where = { ...owner(user), digest: digest(confirmationId), channel: 'WEB' as const,
       invalidatedAt: null, consumedAt: null }
@@ -152,14 +201,37 @@ export function placeOrder(ctx: Context, user: Identity, confirmationId: string)
     if (!conf || conf.expiresAt <= ctx.now()) throw invalid
     const cart = await load(tx,user)
     if (conf.cartId !== cart.id || conf.cartVersion !== cart.version) throw invalid
-    const order = await checkout(tx,ctx,user,cart,conf.addressId)
+    async function revoke(error: ApiError) {
+      await tx.orderConfirmation.updateMany({where, data:{invalidatedAt:ctx.now()}})
+      return error
+    }
+    let order
+    try { order = await checkout(tx,ctx,user,cart,conf.addressId) }
+    catch (error) {
+      if (error instanceof ApiError) return revoke(error)
+      throw error
+    }
+    const high = highValue(order.total)
+    const final = high && isDeepStrictEqual(conf.constraints,{ ...order.binding, stage:'additional' })
     if (conf.policyRevision !== order.policyRevision || conf.addressRevision !== order.address.revision
       || conf.totalPaise !== order.total || !isDeepStrictEqual(conf.destination, order.address)
-      || !isDeepStrictEqual(conf.items, order.items)) throw invalid
-    if (order.total > 200000) throw new ApiError(409,'additional_confirmation_required')
+      || !isDeepStrictEqual(conf.items, order.items)
+      || (!final && !isDeepStrictEqual(conf.constraints,{ ...order.binding, stage:'preview' })))
+      return revoke(invalid)
     const now = ctx.now()
+    const active = { ...where, expiresAt: { gt: now } }
+    if (high && !final) {
+      // Rotate the capability on the same preview. Never extend its deadline.
+      const challenge = randomBytes(32).toString('base64url')
+      const rotated = await tx.orderConfirmation.updateMany({
+        where:active, data:{digest:digest(challenge), constraints:{...order.binding,stage:'additional'}},
+      })
+      if (rotated.count !== 1) throw invalid
+      return { ...order.view, code:'additional_confirmation_required' as const,
+        additionalConfirmationRequired:true, confirmationId:challenge, expiresAt:conf.expiresAt }
+    }
     const consumed = await tx.orderConfirmation.updateMany({
-      where: { ...where, expiresAt: { gt: now } }, data: { consumedAt: now },
+      where: active, data: { consumedAt: now },
     })
     if (consumed.count !== 1) throw invalid
     const placed = await tx.order.create({ data: {
@@ -173,7 +245,10 @@ export function placeOrder(ctx: Context, user: Identity, confirmationId: string)
       events: { create: { status: 'PLACED', sequence: 1, createdAt: now } },
     } })
     await tx.cartItem.deleteMany({ where: { cartId: cart.id } })
-    await bump(tx,cart,now)
+    const {addressId} = storedCart.parse(cart.constraints ?? {})
+    await bump(tx,cart,now,addressId ? {addressId} : {})
     return readOrder(tx,user,placed.id)
   })
+  if (result instanceof ApiError) throw result
+  return result
 }

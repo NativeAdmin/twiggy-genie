@@ -1,7 +1,8 @@
 import { Router, type Request, type RequestHandler } from 'express'
+import { rateLimit } from 'express-rate-limit'
 import { sessions, type Identity } from '../auth/identity.js'
 import { details, getMenu, searchRestaurants } from './catalog.js'
-import { mutateCart, placeOrder, previewOrder, viewCart } from './cart.js'
+import { mutateCart, placeOrder, previewOrder, viewCart, tightenLimits, resetLimits } from './cart.js'
 import { cancelOrder, history, trackOrder } from './orders.js'
 import type { Context } from './core.js'
 import * as schema from './input.js'
@@ -19,6 +20,14 @@ export function commerceRoutes(ctx: Context, key: Uint8Array) {
   api.get('/restaurants/:id/menu', route((user,req) =>
     getMenu(ctx,user,schema.restaurantId.parse(req.params.id),schema.filters.parse(req.query))))
   api.get('/cart', route(user => viewCart(ctx,user)))
+  api.patch('/cart/constraints', route((user,req) => tightenLimits(ctx,user,schema.tighten.parse(req.body))))
+  api.post('/cart/constraints/reset', rateLimit({
+    windowMs:60000, limit:5, legacyHeaders:false, standardHeaders:'draft-7',
+    handler:(_req,res) => { res.status(429).json({error:'rate_limited',requestId:res.locals.requestId}) },
+  }), route((user,req) => {
+    const {version,password} = schema.reset.parse(req.body)
+    return resetLimits(ctx,user,version,password)
+  }))
   api.patch('/cart', route((user,req) => mutateCart(ctx,user,{kind:'address', ...schema.select.parse(req.body)})))
   api.post('/cart/items', route((user,req) => mutateCart(ctx,user,{kind:'add', ...schema.add.parse(req.body)})))
   api.patch('/cart/items/:id', route((user,req) => mutateCart(ctx,user,{
@@ -29,9 +38,13 @@ export function commerceRoutes(ctx: Context, key: Uint8Array) {
   api.delete('/cart', route(user => mutateCart(ctx,user,{kind:'clear'})))
   api.post('/orders/preview', route((user,req) => {
     const input = schema.preview.parse(req.body ?? {})
-    return previewOrder(ctx,user,input.addressId,input.budget)
+    return previewOrder(ctx,user,input)
   }))
-  api.post('/orders', route((user,req) => placeOrder(ctx,user,schema.place.parse(req.body).confirmationId), 201))
+  api.post('/orders', async (req,res) => {
+    const user = await auth.resolve(req.headers.authorization)
+    const result = await placeOrder(ctx,user,schema.place.parse(req.body).confirmationId)
+    res.status('code' in result ? 202 : 201).json(result)
+  })
   api.get('/orders', route((user,req) => {
     const {limit,offset} = schema.pagination.parse(req.query)
     return history(ctx,user,limit,offset)

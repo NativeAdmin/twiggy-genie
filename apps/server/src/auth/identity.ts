@@ -3,7 +3,7 @@ import { SignJWT, jwtVerify } from 'jose'
 import type { PrismaClient } from '../generated/client.js'
 
 export class ApiError extends Error {
-  constructor(readonly status: number, readonly code: string) { super(code) }
+  constructor(readonly status: number, readonly code: string, readonly details?: Record<string, number>) { super(code) }
 }
 
 export type Identity = { id: string, email: string, isEvaluation: boolean, sessionRevision: number }
