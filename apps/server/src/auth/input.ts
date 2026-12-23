@@ -1,13 +1,13 @@
 import { z } from 'zod'
 
 const cities = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', 'Pune'] as const
-const city = z.string().trim().transform(s => cities.find(c => c.toLowerCase() === s.toLowerCase()))
+export const city = z.string().trim().transform(s => cities.find(c => c.toLowerCase() === s.toLowerCase()))
   .pipe(z.enum(cities))
-const diet = z.enum(['veg','jain','eggetarian','nonveg'])
+export const diet = z.enum(['veg','jain','eggetarian','nonveg'])
 const allergen = z.string().trim().toLowerCase().transform(s => s.replace(/[\s-]+/g, '_'))
   .pipe(z.enum(['gluten','tree_nut','peanut','soy','dairy','egg','shellfish']))
-const allergens = z.array(allergen).max(32).transform(a => [...new Set(a)].sort())
-const budget = z.number().positive().max(21474836.47)
+export const allergens = z.array(allergen).max(32).transform(a => [...new Set(a)].sort())
+export const budget = z.number().positive().max(21474836.47)
   .refine(n => /^\d+(\.\d{1,2})?$/.test(String(n)))
   .transform(n => {
     const [whole, fraction = ''] = String(n).split('.')

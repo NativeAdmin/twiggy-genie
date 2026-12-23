@@ -15,6 +15,8 @@ const config = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   DATABASE_URL: database,
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
+  TRAVEL_SPEED_KMH: z.coerce.number().min(1).max(200).default(20),
+  ORDER_STEP_SECONDS: z.coerce.number().int().min(1).max(86400).default(15),
   JSON_LIMIT_BYTES: z.coerce.number().int().min(1).max(1048576).default(65536),
   CORS_ORIGINS: z.string().default('').transform(s => s.split(',').map(v => v.trim()).filter(Boolean))
     .pipe(z.array(z.string().refine(s => {

@@ -20,6 +20,16 @@ Each evaluation request creates a separate passwordless user, profile and simula
 
 The owner filter uses only the resolved ID. Address changes lock the owner row through a transactional update, serialize default selection and bump address revisions. Edits to a profile increment its policy revision. The database index permits at most one active default per owner. The service ensures one exists when the address book is nonempty. In-memory abuse controls need a shared store and verified proxy settings before multi-instance deployment.
 
+### Implemented commerce services
+
+The Express router verifies the bearer token and parses strict Zod input. Catalog, cart, checkout and order functions take the resolved identity and a context containing Prisma, an injectable clock, travel speed and simulation interval. The future MCP adapter can reuse these functions with validated arguments and channel-specific consent. Only REST is mounted today.
+
+- Discovery reads the city catalog and filters matching dishes in memory for this dataset size. It intersects requested diet with the profile, combines allergen exclusions and never uses descriptions in decisions. Availability follows the stored open flag, including overnight venues. Hours are metadata. A dish inherits availability from its restaurant.
+- Haversine distance uses a 6,371 km Earth radius. Add the longest line preparation time once, irrespective of quantity, to travel minutes rounded upward. Travel minutes equal distance in km times 60 divided by configurable km/h (default 20). This deterministic estimate has no traffic feed.
+- An owned cart stores its optional selected address ID in the existing constraints JSON. Every successful edit advances the version and invalidates active confirmations. A deleted selection needs explicit replacement. Versioning, the unique dish line and serializable transactions prevent lost cart changes. Retry serialization or uniqueness conflicts up to three times.
+- A preview binds owner, WEB channel, policy revision, cart ID and version, sorted quantities and prices, total, address snapshot and revision. Only a SHA-256 digest of 32 random bytes encoded as a token is stored. Reprice and recheck before conditional consumption. In one transaction consume, snapshot, append PLACED and finalize the cart. Unique order keys protect both confirmation and cart version. Above INR 2,000 return a conflict until separate high-value approval is defined. The later Genie consent gate is still required.
+- The demo worker checks up to 50 due orders each second. Each transition uses a conditional status update and a unique sequence event in one transaction. The next deadline derives from the preceding deadline. After downtime, due events catch up in order. Tracking and cancellation also reconcile overdue transitions. History reads the last persisted states. Only PLACED and ACCEPTED may become CANCELLED. Both terminal states have no next deadline.
+
 ## Planned application
 
 The following service flows, user-facing features and deployment describe the intended system. Only the foundation above is implemented.
@@ -96,7 +106,7 @@ erDiagram
 - OrderConfirmation stores token digest, owner, cart and policy revisions, destination snapshot, canonical sorted lines with quantities and unit prices, total, expiry, channel and consent evidence. Unique order per confirmation. OrderItem preserves name and price snapshots. Order stores status and next due time. Events have unique order/sequence and transition timestamps.
 - Conversation stores active constraints and a pending preview reference. Message stores role, sequence and content. Persist only consented preference keys with user controls. Separate editable preferences from binding dietary restrictions. Scope all relations by authenticated owner, including joins and subscriptions.
 
-Future services must enforce one restaurant per cart, ownership across related rows, version increments, valid JSON snapshot shapes, policy checks, expiry and consent. They must atomically consume a confirmation, create matching immutable order snapshots and append events in valid sequence. Foreign keys alone cannot enforce these rules.
+The commerce services enforce single-restaurant carts, ownership, cart revisions, dietary checks, expiration, atomic checkout and ordered events. Later phases must bind temporary conversational constraints and authenticated consent evidence across channels.
 
 ## API and authentication boundaries
 
@@ -181,7 +191,7 @@ stateDiagram-v2
 
 ### Lifecycle and tracking
 
-Proposed simulated offsets from placement are 10%, 25%, 70% and 100% of preview ETA for ACCEPTED, PREPARING, OUT_FOR_DELIVERY and DELIVERED. Persist scheduled times and process due orders in bounded batches. Lock each order, verify current status, append the next event and update state atomically. Catch up missed transitions in sequence after restart. A successful cancellation leads to terminal CANCELLED. Lock against simultaneous worker updates.
+The implemented demo clock advances one step every 15 seconds by default, reaching delivery after 60 seconds. Set ORDER_STEP_SECONDS to change this interval. The displayed estimated duration in minutes is independent of simulated progress.
 
 Serve authenticated SSE from Railway. Authorize the order before replaying events after the client's last sequence, then poll persisted rows for new events. Send heartbeats, stop at expiry or disconnect and deduplicate by sequence on reconnect. Test proxy buffering, idle timeouts and reconnects.
 

@@ -4,7 +4,7 @@ Twiggy Genie is a solo project for India AI Open Round 2, AI Engineer (Build). T
 
 ## Development status
 
-The repository includes dataset validation, a transactional catalog loader, PostgreSQL migrations and an Express API for authentication, profiles, delivery addresses and evaluation identities. The web workspace is a placeholder. Commerce, MCP, the conversational agent and deployment are still planned.
+The repository includes dataset validation, a transactional catalog loader, PostgreSQL migrations and an Express API for identity, profiles, addresses, restaurant discovery, carts and simulated orders. The web workspace is a placeholder. MCP transport, the conversational agent and deployment are still planned.
 
 The npm workspaces are `apps/server`, `apps/web` and `packages/shared`. See [architecture](ARCHITECTURE.md) for the database design and planned service boundaries.
 
@@ -83,6 +83,45 @@ Example address
 ```
 
 Supported cities are Bengaluru, Mumbai, Delhi, Hyderabad, Chennai and Pune. The first address is automatically selected. To change the default, set another address's `isDefault` to true. Deleting the default promotes the oldest remaining address. Missing or foreign addresses return 404.
+
+## Commerce API
+
+All commerce routes use the authenticated bearer identity. Monetary values in JSON are INR. The server stores and sums integer paise, charges zero delivery fee and rejects caller-supplied prices. All IDs below are placeholders. Discover real IDs with the read endpoints.
+
+| Method and path | Input | Success |
+|---|---|---|
+| GET /api/restaurants | Optional filters below | 200 paginated restaurants with matchingDishes count, minimum price and fastest eligible ETA |
+| GET /api/restaurants/:id | Restaurant ID | 200 details including untrusted display description |
+| GET /api/restaurants/:id/menu | Restaurant ID and filters | 200 restaurant and paginated dishes |
+| GET /api/cart | None | 200 current basket |
+| PATCH /api/cart | addressId | 200 basket with owned delivery selection |
+| POST /api/cart/items | dishId, optional restaurantId and quantity (default 1) | 200 updated basket |
+| PATCH /api/cart/items/:id | Dish ID and absolute quantity | 200 updated basket |
+| DELETE /api/cart/items/:id | Dish ID | 200 updated basket |
+| DELETE /api/cart | None | 200 empty basket |
+| POST /api/orders/preview | Optional addressId and budget | 200 itemized preview, destination, confirmationId, expiresAt and additionalConfirmationRequired |
+| POST /api/orders | confirmationId only | 201 order receipt |
+| GET /api/orders | limit and offset | 200 recent orders first |
+| GET /api/orders/:id | Order ID | 200 receipt with current status and event history |
+| POST /api/orders/:id/cancel | Empty body | 200 cancelled receipt |
+
+Search by `city`, `name`, `cuisine`, `dish`, `diet`, comma-separated `allergens`, `minPrice`, `maxPrice`, `budget`, `minRating`, `spiceLevel` (0–5), `maxEta` (minutes), `addressId` and `isOpen` (true or false). Discovery defaults to the profile city and open restaurants. Menu name and rating filters apply to dishes. Menus can display closed restaurants. Sort by `rating` descending (default), `price`, `eta` or `name` ascending with ID ties. Use `limit` 1–50 (default 20) and `offset` 0–10000. Search and menu responses include total, limit, offset and results. Price and ETA minima can describe different dishes.
+
+Example search and checkout sequence
+
+```text
+GET /api/restaurants?cuisine=Chinese&budget=350&limit=5
+GET /api/restaurants/<restaurant-id>/menu?sort=price
+POST /api/cart/items       {"dishId":"<dish-id>","quantity":2}
+POST /api/orders/preview   {"budget":350}
+POST /api/orders           {"confirmationId":"<issued-after-preview>"}
+```
+
+Review the actual preview before submitting its ID. Never log or share it. Each cart holds one restaurant and 1–99 units per dish. A search budget filters individual dishes. An explicit preview budget caps the whole basket. The saved profile budget is a preference. A missing diet or profile city blocks food selection. A missing or out-of-city address prevents checkout. ETA is null without a matching destination, and ETA filtering or sorting requires one.
+
+Preview creates no order. A replacement preview, material cart edit or five-minute expiry makes the prior ID unusable. The server rechecks ownership, profile, prices, safety and address at placement. Orders above INR 2,000 remain blocked pending additional consent support. A 409 indicates a state conflict such as stale confirmation or a closed venue. Foreign addresses and orders return 404.
+
+Set `TRAVEL_SPEED_KMH` (default 20) and `ORDER_STEP_SECONDS` (default 15) in the runtime environment. The demo simulator advances through PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY and DELIVERED. Only PLACED and ACCEPTED may be cancelled. See [architecture](ARCHITECTURE.md) for timing, recovery and transaction boundaries.
 
 ## Private data workflow
 
