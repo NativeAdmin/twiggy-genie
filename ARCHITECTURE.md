@@ -10,6 +10,16 @@ Development writes require a direct TLS Neon endpoint, separately configured hos
 
 The loader validates both catalog formats, preserves IDs, description text and original spice values, then inserts restaurants before dishes. Parameterized batches and the final field-by-field readback share one PostgreSQL transaction. Exact matches are skipped and drift rolls back. Seed and runtime do not consume evaluation records. See [setup](README.md) for commands and private acquisition.
 
+### Implemented identity boundary
+
+The identity migration adds nullable display names, address cities, a partial unique index for active defaults and an evaluation-account marker. PostgreSQL permits a null password hash only for evaluation accounts. Signup can leave city and diet unset until edited. Future commerce must ask for missing safety information. Unset diet grants no permission to infer unrestricted food choices.
+
+Passwords use bcrypt cost 12. Unknown-account attempts run a dummy comparison. The shared resolver verifies HS256, issuer, audience, expiry, subject, token kind and revision before loading an identity from PostgreSQL. Logout increments the account revision and revokes all sessions. Tokens last an hour. Future MCP handlers must use the same resolver and enforce tool scopes. No MCP transport or future resource access is implemented here.
+
+Each evaluation request creates a separate passwordless user, profile and simulated default address in a nested write. The deterministic centroid includes closed venues. Evaluation emails remain private. There is no API key requirement. Expired tokens lose access, while persistent test records still require a future retention policy.
+
+The owner filter uses only the resolved ID. Address changes lock the owner row through a transactional update, serialize default selection and bump address revisions. Edits to a profile increment its policy revision. The database index permits at most one active default per owner. The service ensures one exists when the address book is nonempty. In-memory abuse controls need a shared store and verified proxy settings before multi-instance deployment.
+
 ## Planned application
 
 The following service flows, user-facing features and deployment describe the intended system. Only the foundation above is implemented.

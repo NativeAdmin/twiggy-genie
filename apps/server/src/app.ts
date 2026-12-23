@@ -4,6 +4,8 @@ import helmet from 'helmet'
 import cors from 'cors'
 import type { ProbeStatus } from '@twiggy/shared'
 import type { Settings } from './config.js'
+import { ZodError } from 'zod'
+import { ApiError } from './auth/identity.js'
 
 // Only emit fixed event names and generated metadata. Never serialize requests or exceptions.
 export function log(event: 'started' | 'stopped' | 'failed' | 'request', fields?: {
@@ -13,7 +15,7 @@ export function log(event: 'started' | 'stopped' | 'failed' | 'request', fields?
 }
 
 export function createApp(config: Pick<Settings, 'CORS_ORIGINS' | 'JSON_LIMIT_BYTES'>,
-  probe: () => Promise<boolean>, write = log) {
+  probe: () => Promise<boolean>, write = log, api?: express.Router) {
   const app = express()
   app.disable('x-powered-by')
   app.use((_req, res, next) => {
@@ -42,10 +44,20 @@ export function createApp(config: Pick<Settings, 'CORS_ORIGINS' | 'JSON_LIMIT_BY
     try { ready = await probe() } catch { /* Never forward database errors. */ }
     res.status(ready ? 200 : 503).json({ status: (ready ? 'ready' : 'unavailable') satisfies ProbeStatus })
   })
+  if (api) app.use('/api', api)
   app.use((_req, res) => {
     res.status(404).json({ error: 'not_found', requestId: res.locals.requestId })
   })
   const errors: ErrorRequestHandler = (err, _req, res, _next) => {
+    if (err instanceof ApiError) {
+      if (err.status === 401) res.set('WWW-Authenticate', 'Bearer')
+      res.status(err.status).json({ error: err.code, requestId: res.locals.requestId })
+      return
+    }
+    if (err instanceof ZodError) {
+      res.status(400).json({ error: 'invalid_input', requestId: res.locals.requestId })
+      return
+    }
     const status = [400, 413, 415].includes(err?.status) ? err.status : 500
     res.status(status).json({ error: status === 500 ? 'internal_error' : 'invalid_request',
       requestId: res.locals.requestId })

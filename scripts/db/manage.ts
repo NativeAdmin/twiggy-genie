@@ -41,7 +41,11 @@ async function manage() {
     const applied = await client.query('SELECT 1 FROM "_prisma_migrations" WHERE migration_name = $1 AND finished_at IS NOT NULL AND rolled_back_at IS NULL', ['20261222000000_initial'])
     if (!applied.rowCount || !tables.every(t => actual.rows.some(row => row.table_name === t))
       || keys.rows[0].n !== 17) throw new Error()
-    console.log('Initial migration recorded, 14 model tables and 17 foreign keys verified')
+    const identity = await client.query('SELECT 1 FROM "_prisma_migrations" WHERE migration_name = $1 AND finished_at IS NOT NULL AND rolled_back_at IS NULL', ['20261223000000_identity'])
+    if (!identity.rowCount) throw new Error()
+    console.log('Both migrations recorded, 14 model tables and 17 foreign keys verified')
+    const catalog = await client.query('SELECT (SELECT count(*) FROM "Restaurant") AS restaurants, (SELECT count(*) FROM "Dish") AS dishes')
+    console.log('Catalog counts', catalog.rows[0])
     if (action === 'seed') {
       stage = 'catalog validation'
       const catalog = loadCatalog()

@@ -7,6 +7,7 @@ export function openDatabase(url: string) {
     { schema: 'twiggy_dev' })
   const client = new PrismaClient({ adapter, log: [] })
   return {
+    client,
     async probe() {
       const rows = await client.$queryRaw<{ ok: number }[]>`SELECT 1 AS ok`
       return rows[0]?.ok === 1

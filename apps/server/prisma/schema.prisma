@@ -58,7 +58,8 @@ model User {
   createdAt       DateTime            @default(now())
   updatedAt       DateTime            @updatedAt
   email           String              @unique
-  passwordHash    String
+  passwordHash    String?
+  isEvaluation    Boolean             @default(false)
   sessionRevision Int                 @default(0)
   profile         UserProfile?
   addresses       Address[]
@@ -75,8 +76,9 @@ model UserProfile {
   updatedAt      DateTime   @updatedAt
   userId         String     @unique
   user           User       @relation(fields: [userId], references: [id])
-  city           String
-  diet           Diet
+  displayName    String?
+  city           String?
+  diet           Diet?
   allergens      Allergen[] @default([])
   budgetPaise    Int?
   policyRevision Int        @default(0)
@@ -90,6 +92,8 @@ model Address {
   user          User                @relation(fields: [userId], references: [id])
   label         String
   addressLine   String
+  city          String
+  isDefault     Boolean             @default(false)
   lat           Float
   lng           Float
   revision      Int                 @default(0)
