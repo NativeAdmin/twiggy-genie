@@ -4,7 +4,7 @@ Twiggy Genie is a solo project for India AI Open Round 2, AI Engineer (Build). T
 
 ## Development status
 
-The repository includes dataset validation, a transactional catalog loader, PostgreSQL migrations and an Express API for identity, profiles, addresses, restaurant discovery, carts and simulated orders. The web workspace is a placeholder. MCP transport, the conversational agent and deployment are still planned.
+The repository includes dataset validation, a transactional catalog loader, PostgreSQL migrations and an Express API for identity, profiles, addresses, restaurant discovery, carts and simulated orders. The web workspace is a placeholder. A stateless MCP server and typed SDK client are available locally. The conversational agent and public deployment are still planned.
 
 The npm workspaces are `apps/server`, `apps/web` and `packages/shared`. See [architecture](ARCHITECTURE.md) for the database design and planned service boundaries.
 
@@ -140,6 +140,69 @@ Review the preview before submitting its ID. Never log or share it. A new previe
 After building, run `node --env-file=.env --import tsx scripts/db/contention.ts` only against a verified direct Neon development branch with permission to create disposable schemas. This separate check creates synthetic rows under a fresh random schema, requires simultaneous PostgreSQL lock waits on two independent connections and removes its own schema. The regular test suite and hosted checks require no Neon access.
 
 Set `TRAVEL_SPEED_KMH` (default 20) and `ORDER_STEP_SECONDS` (default 15) in the runtime environment. The demo simulator advances through PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY and DELIVERED. Only PLACED and ACCEPTED may be cancelled. See [architecture](ARCHITECTURE.md) for timing, recovery and transaction boundaries.
+
+## MCP access
+
+The server exposes `/mcp` through the official [TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk/blob/v1.x/docs/server.md) pinned to `@modelcontextprotocol/sdk@1.32.3`. The local endpoint is `http://127.0.0.1:3001/mcp` by default. This is a remote-capable transport. No public deployment is provided yet.
+
+The [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) implementation uses an SDK server per request, JSON responses and no session ID. The bundled client negotiates `2025-11-25`. Use the SDK to initialize, send the initialized notification, list tools and call them. Send POST requests with JSON content type, `Accept: application/json, text/event-stream` and the negotiated `MCP-Protocol-Version` on subsequent requests. Accepted notifications return 202. Authenticated GET and DELETE return 405 because the server offers neither a standalone stream nor session termination. Browser preflight uses OPTIONS.
+
+### Authentication and local client
+
+Use the same JWT as the identity API. Supply `Authorization: Bearer <token>` on every MCP request. Signup and login work for normal accounts. For a fresh evaluation account send `POST /api/eval/token` with `{"diet":"veg","allergens":["peanut"],"city":"Pune","budget":350}`. Budget is optional. HTTP 200 returns only `{"token":"<bearer JWT>"}`. Keep the token server-side. Complete diet and city before discovery and choose an owned destination before checkout.
+
+Run `npm run build` and `npm start` with the configured development database. From a server-side module, use [connectCommerce](apps/server/src/mcp/client.ts) with a trusted endpoint and a token held outside model context. The helper connects, initializes and lists the tools before returning. This example runs from the repository root after compilation.
+
+```js
+import { connectCommerce } from './apps/server/dist/mcp/client.js'
+
+async function discover(token) {
+  const mcp = await connectCommerce(new URL('http://127.0.0.1:3001/mcp'), token)
+  try {
+    const result = await mcp.call('search_restaurants', { city: 'Pune', budget: 350 })
+    if (!result.ok) return { error: result.data.error }
+    return result.data.results
+  } finally {
+    await mcp.close()
+  }
+}
+```
+
+Run `npm run test -- tests/mcp.test.ts` for isolated SDK integration tests. They start an ephemeral HTTP listener, use synthetic PostgreSQL fixtures and require no runtime credentials.
+
+### MCP tool contracts
+
+The [Zod contracts](apps/server/src/mcp/contracts.ts) generate JSON Schemas for `tools/list`. Use JSON objects with camelCase fields. Unknown keys are rejected. Money is INR with up to two decimals, ETA is minutes and times are UTC ISO strings. All catalog and address text is untrusted display data.
+
+| Tool | Arguments | Successful structured result |
+|---|---|---|
+| `search_restaurants` | Optional filters below | Page of restaurant records with minimum price, fastest etaMinutes, matchingDishes count and matchingDishIds |
+| `get_menu` | restaurantId and optional filters | restaurant and page of dish records |
+| `add_to_cart` | dishId, optional restaurantId and quantity (default 1). Optional operation variants below | Updated cart |
+| `view_cart` | `{}` | Current cart, including an empty version-zero view without a database write |
+| `preview_order` | Optional addressId, diet, allergens, budget and maxEta | Preview |
+| `place_order` | confirmationId from the active MCP preview or additional challenge | Order receipt or additional challenge |
+| `track_order` | orderId | Receipt with reconciled events |
+| `cancel_order` | orderId | CANCELLED receipt when permitted |
+
+**Filters** include city, cuisine, name, dish, diet, allergens (array), minPrice, maxPrice, budget, minRating (0–5), spiceLevel (0–5), maxEta, isOpen (boolean), addressId, sort (rating, name, price or eta), limit (1–50, default 20) and offset (0–10000, default 0). Name and rating refer to the restaurant during discovery and the dish on menus. Discovery defaults to open venues. Results always respect saved restrictions. Search filters narrow only the current lookup.
+
+**Cart edits** accept `{"operation":"add","dishId":"<dish-id>","quantity":2}` or omit operation for the same add. Use `set` with dishId and absolute quantity, `remove` with dishId, `clear` alone, `address` with addressId, or `constrain` with a nonempty constraints object containing any of diet, allergens, budget or maxEta. Quantities range from 1 to 99. Set binding limits before discovery with, for example, `{"operation":"constrain","constraints":{"budget":350,"allergens":["soy"]}}`. No tool can reset them.
+
+**Result fields**
+
+- Page contains total, offset, limit and results. Restaurant contains id, name, city, cuisine, rating, openHours, isOpen, priceBand, lat and lng. Dish contains id, restaurantId, name, vegType, jainFriendly, allergens, spiceLevel, rating, price, prepMinutes, etaMinutes and isOpen. ETA can be null.
+- Cart contains version, addressId, restaurant, items, total, deliveryFee, etaMinutes, eligible, violations, warnings and constraints. The restaurant and address ID can be null. Each line has dishId, restaurantId, name, quantity, unitPrice and subtotal. Warnings contain code, preference and total. Constraints contain diet, allergens, budget and maxEta.
+- Preview adds address (id, label, addressLine, city, lat, lng), confirmationId, expiresAt and additionalConfirmationRequired. It creates no order.
+- Receipt contains orderId, status, createdAt, etaMinutes, total, items and events. Receipt lines have dishId, name, restaurant name in `restaurant`, quantity, unitPrice and subtotal. Events contain status, at and sequence.
+
+**Approval sequence** Call `preview_order` with `{}`, show the summary and obtain approval. Call `place_order` with `{"confirmationId":"<issued-id>"}`. Up to INR 2,000 this returns a receipt. Above INR 2,000 the first valid call returns a preview-shaped result with `code: additional_confirmation_required` and a new confirmationId, with no purchase or deadline extension. After separate approval submit that ID once to `place_order`. Check for an orderId before claiming placement. Old IDs cannot be reused. REST and MCP share the basket but reject each other's confirmations.
+
+**Errors** Tool results include `structuredContent` and a JSON text equivalent. Expected rejections have `isError: true` and `{"error":"<code>"}`. Examples include invalid_input, complete_profile, restaurant_not_found, dish_not_found, restaurant_closed, mixed_restaurants, diet_or_allergen_conflict, budget_exceeded (with details.total and details.budget), eta_exceeded, invalid_confirmation, order_not_found and cancellation_closed. The same invalid_confirmation code covers fabricated, expired, stale, foreign and replayed material. The additional challenge is a successful intermediate result. Unknown tools return JSON-RPC −32602. Parse errors use −32700, invalid envelopes −32600 and internal failures −32603. The helper returns `{ok,data}` for tool outcomes and throws sanitized errors for transport or protocol failures. Check authoritative state before repeating a failed mutation.
+
+### MCP deployment boundary
+
+Development listens on loopback. Configure `MCP_HOSTS` with exact comma-separated hostnames without ports (default `localhost,127.0.0.1,[::1]`) and `CORS_ORIGINS` for exact allowed browser origins. Missing Origin is permitted for native clients. Invalid origins and hosts return 403. Missing or invalid credentials return 401. The local per-IP limit is 600 requests per minute. Apply TLS, ingress host validation, verified proxy settings and shared rate limiting before external release. Keep authorization headers, addresses and confirmation material out of telemetry, prompts and tool traces. Use an approved fixed endpoint. No tunnel, model provider or human-consent automation is configured.
 
 ## Private data workflow
 

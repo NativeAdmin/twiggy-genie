@@ -46,7 +46,7 @@ function line(dish: Dish, quantity: number) {
     unitPricePaise: dish.pricePaise, subtotalPaise: dish.pricePaise * quantity }
 }
 
-async function summary(tx: Tx, ctx: Context, user: Identity, cart: Basket, addressId?: string) {
+async function summary(tx: Tx, ctx: Context, user: Identity, cart: Pick<Basket,'version'|'constraints'|'items'>, addressId?: string) {
   // Keep a cart editable after deleting a selection. Never silently switch destinations.
   const limits = storedCart.parse(cart.constraints ?? {})
   const profile = await tx.userProfile.findUnique({ where: owner(user) })
@@ -113,7 +113,10 @@ export async function resetLimits(ctx: Context, user: Identity, version: number,
 }
 
 export function viewCart(ctx: Context, user: Identity) {
-  return atomic(ctx, async tx => (await summary(tx,ctx,user,await load(tx,user))).view)
+  return atomic(ctx, async tx => {
+    const cart = await tx.cart.findUnique({where:owner(user),include:graph})
+    return (await summary(tx,ctx,user,cart ?? { version:0, constraints:null, items:[] })).view
+  })
 }
 
 export function mutateCart(ctx: Context, user: Identity, change: Change) {
@@ -180,7 +183,7 @@ export async function previewOrder(ctx: Context, user: Identity, input: Limits =
     const expiresAt = new Date(now.getTime() + 300000)
     await invalidate(tx,cart,now)
     await tx.orderConfirmation.create({ data: {
-      ...owner(user), cartId: cart.id, cartVersion: cart.version, channel: 'WEB',
+      ...owner(user), cartId: cart.id, cartVersion: cart.version, channel: ctx.channel ?? 'WEB',
       digest: digest(confirmationId), addressId: order.address.id, addressRevision: order.address.revision,
       destination: order.address, items: order.items, policyRevision: order.policyRevision,
       totalPaise: order.total, createdAt: now, expiresAt,
@@ -195,7 +198,7 @@ export async function previewOrder(ctx: Context, user: Identity, input: Limits =
 export async function placeOrder(ctx: Context, user: Identity, confirmationId: string) {
   const result = await atomic(ctx, async tx => {
     const invalid = new ApiError(409, 'invalid_confirmation')
-    const where = { ...owner(user), digest: digest(confirmationId), channel: 'WEB' as const,
+    const where = { ...owner(user), digest: digest(confirmationId), channel: ctx.channel ?? 'WEB' as const,
       invalidatedAt: null, consumedAt: null }
     const conf = await tx.orderConfirmation.findFirst({ where })
     if (!conf || conf.expiresAt <= ctx.now()) throw invalid

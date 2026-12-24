@@ -15,7 +15,7 @@ export function log(event: 'started' | 'stopped' | 'failed' | 'request', fields?
 }
 
 export function createApp(config: Pick<Settings, 'CORS_ORIGINS' | 'JSON_LIMIT_BYTES'>,
-  probe: () => Promise<boolean>, write = log, api?: express.Router) {
+  probe: () => Promise<boolean>, write = log, api?: express.Router, mcp?: express.Router) {
   const app = express()
   app.disable('x-powered-by')
   app.use((_req, res, next) => {
@@ -26,7 +26,10 @@ export function createApp(config: Pick<Settings, 'CORS_ORIGINS' | 'JSON_LIMIT_BY
     res.once('finish', () => write('request', { requestId, status: res.statusCode, durationMs: Date.now() - start }))
     next()
   })
-  app.use(helmet(), cors({ origin: config.CORS_ORIGINS }))
+  app.use(helmet())
+  // MCP owns parsing and protocol errors. Keep REST middleware off this endpoint.
+  if (mcp) app.use('/mcp', mcp)
+  app.use(cors({ origin: config.CORS_ORIGINS }))
   app.use((req, res, next) => {
     if ((req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0)
       && !req.is('application/json')) {

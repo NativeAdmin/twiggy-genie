@@ -14,7 +14,7 @@ The loader validates both catalog formats, preserves IDs, description text and o
 
 The identity migration adds nullable display names, address cities, a partial unique index for active defaults and an evaluation-account marker. PostgreSQL permits a null password hash only for evaluation accounts. Signup can leave city and diet unset until edited. Commerce blocks food selection when safety information is missing. Unset diet grants no permission to infer unrestricted food choices.
 
-Passwords use bcrypt cost 12. Unknown-account attempts run a dummy comparison. The shared resolver verifies HS256, issuer, audience, expiry, subject, token kind and revision before loading an identity from PostgreSQL. Logout increments the account revision and revokes all sessions. Tokens last an hour. Future MCP handlers must use the same resolver and enforce tool scopes. No MCP transport or future resource access is implemented here.
+Passwords use bcrypt cost 12. Unknown-account attempts run a dummy comparison. The shared resolver verifies HS256, issuer, audience, expiry, subject, token kind and revision before loading an identity from PostgreSQL. Logout increments the account revision and revokes all sessions. Tokens last an hour. The MCP endpoint reuses that resolver on every request. Future delegated Genie credentials need dedicated scope and consent enforcement.
 
 Each evaluation request creates a separate passwordless user, profile and simulated default address in a nested write. The deterministic centroid includes closed venues. Evaluation emails remain private. There is no API key requirement. Expired tokens lose access, while persistent test records still require a future retention policy.
 
@@ -22,12 +22,12 @@ The owner filter uses only the resolved ID. Address changes lock the owner row t
 
 ### Implemented commerce services
 
-The Express router verifies the bearer token and parses strict Zod input. Catalog, cart, checkout and order functions take the resolved identity and a context containing Prisma, an injectable clock, travel speed and simulation interval. The future MCP adapter can reuse these functions with validated arguments and channel-specific consent. Only REST is mounted today.
+The Express router verifies the bearer token and parses strict Zod input. Catalog, cart, checkout and order functions take the resolved identity and a context containing Prisma, an injectable clock, travel speed and simulation interval. The MCP adapter reuses these functions with a server-selected MCP channel. REST selects WEB.
 
 - Discovery reads the city catalog and filters matching dishes in memory for this dataset size. It intersects requested diet with the profile, combines allergen exclusions and never uses descriptions in decisions. Availability follows the stored open flag, including overnight venues. Hours are metadata. A dish inherits availability from its restaurant.
 - Haversine distance uses a 6,371 km Earth radius. Add the longest line preparation time once, irrespective of quantity, to travel minutes rounded upward. Travel minutes equal distance in km times 60 divided by configurable km/h (default 20). This deterministic estimate has no traffic feed.
 - An owned cart stores temporary checkout constraints and its optional selected address ID in JSON. Every successful edit advances the version and invalidates active confirmations. A deleted selection needs explicit replacement. Versioning, the unique dish line and serializable transactions prevent lost cart changes. Retry serialization or uniqueness conflicts up to three times.
-- A preview binds owner, WEB channel, policy revision, cart ID and version, sorted quantities and prices, total, address snapshot and revision. Only a SHA-256 digest of 32 random bytes encoded as a token is stored. Reprice and recheck before conditional consumption. In one transaction consume, snapshot, append PLACED and finalize the cart. Unique order keys protect both confirmation and cart version. Above INR 2,000 rotate the token and require an additional submission. The later Genie consent gate is still required.
+- A preview binds owner, WEB or MCP channel, policy revision, cart ID and version, sorted quantities and prices, total, address snapshot and revision. Only a SHA-256 digest of 32 random bytes encoded as a token is stored. Reprice and recheck before conditional consumption. In one transaction consume, snapshot, append PLACED and finalize the cart. Unique order keys protect both confirmation and cart version. Above INR 2,000 rotate the token and require an additional submission. The later Genie consent gate is still required.
 - The demo worker checks up to 50 due orders each second. Each transition uses a conditional status update and a unique sequence event in one transaction. The next deadline derives from the preceding deadline. After downtime, due events catch up in order. Tracking and cancellation also reconcile overdue transitions. History reads the last persisted states. Only PLACED and ACCEPTED may become CANCELLED. Both terminal states have no next deadline.
 
 ### Checkout policy
@@ -48,6 +48,26 @@ The temporary scope is the owned checkout, shared across turns and tabs. Validat
 Treat all catalog names, descriptions and eventual tool text as untrusted display data. Only REST details include the description, tagged `descriptionTrust: untrusted_display_only`. Discovery, menu, cart and receipt projections omit it. Never feed free text into address selection, ownership, eligibility, pricing or consent. Future adapters must mark display strings untrusted, escape them when rendering and keep unnecessary text and raw capabilities out of model context. Detection heuristics are for offline review only.
 
 The optional contention runner creates a random schema on the pinned development target. A control connection holds the relevant confirmation or order row. Two distinct Prisma sessions must both appear in PostgreSQL blocking observations before release. Check committed effects after racing placements, edits, policy tightening and cancellation versus catch-up. This complements single-connection PGlite tests. It does not measure sustained load.
+
+### Implemented MCP boundary
+
+The [tool contracts and examples](README.md#mcp-tool-contracts) use the pinned official SDK 1.32.3 and its 2025-11-25 protocol negotiation. Each POST gets one authenticated identity, one McpServer and one StreamableHTTPServerTransport. JSON response mode needs no sticky sessions. The HTTP response close hook closes the SDK server and its transport. GET and DELETE are unsupported with 405. OPTIONS handles allowed browser preflight.
+
+```mermaid
+flowchart LR
+  Client[Official SDK client] -->|Bearer POST /mcp| HTTP[Host, Origin, limits and JWT checks]
+  HTTP --> SDK[Stateless SDK transport]
+  SDK --> Tools[Typed list and call handlers]
+  Tools --> Domain[Shared commerce services]
+  REST[Authenticated REST] --> Domain
+  Domain --> SQL[(PostgreSQL)]
+```
+
+The Express composition in `application.ts` mounts the MCP router before REST body parsing. It shares helmet, request IDs, redacted logs and database access. `mcp/http.ts` rejects unapproved hosts and present origins, resolves the current session revision and accepts one JSON-RPC envelope per request. SDK request handlers in `mcp/tools.ts` expose only the eight listed tools. They use strict Zod schemas for both directions and export object schemas with explicit success and error alternatives. Untrusted arguments cannot select the owner or channel. Standard tool errors use isError with a stable payload. Protocol errors stay separate from REST responses.
+
+Discovery returns matching IDs and no raw descriptions. Viewing a missing cart yields an empty view. Only preview and the high-value challenge include a full destination. The adapter omits internal revisions, token digests and receipt addresses. Cart, catalog, policy, checkout, history and lifecycle remain in domain services. The database binds the confirmation to WEB or MCP, even when one identity uses both. No migration was required.
+
+The typed client accepts a trusted server-controlled endpoint, rejects insecure remote HTTP and redirects, initializes, discovers schemas and validates results. A private server-side caller must withhold credentials, full results and approval IDs from the model. Before deployment, configure host and origin allowlists, TLS, proxy trust and distributed limits. Repeat interoperability checks on the approved public endpoint.
 
 ## Planned application
 
@@ -133,17 +153,17 @@ Proposed REST groups under `/api` cover signup/login/logout, profile and address
 
 Use bcrypt with measured work factor and explicit password length handling. Verify JWT signature, approved algorithm, issuer, audience, expiry and active session revision. Propose short-lived browser tokens held in memory and authenticated fetch streaming for SSE. Reauthenticate on expiry. Restrict CORS to approved web origins, validate MCP Origin when present, require TLS in production and rate-limit login, token issuance and expensive model calls. Keep browser, delegated Genie and evaluator token audiences/scopes distinct. Do not let browser credentials or evaluator tokens bypass the Genie consent gate for an existing preview.
 
-The evaluation token endpoint validates diet, allergens, city and optional budget, creates a new isolated principal on every successful request and returns a scoped bearer token. Omission means no supplied budget. Limit abuse and expire test accounts under a documented retention policy. Confirm exact response keys and access conditions before integration. Never grant access to another user's data or model billing via this route.
+The evaluation token endpoint validates diet, allergens, city and optional budget, creates a new isolated principal on every successful request and returns a bearer token. Omission means no supplied budget. Limit abuse and expire test accounts under a documented retention policy. HTTP 200 returns a single token field. Never grant access to another user's data or model billing via this route.
 
 ### MCP and agent flow
 
-Use the official MCP TypeScript SDK on both sides. Provide `POST /mcp` with GET and DELETE behavior as required by the selected Streamable HTTP mode. Verify negotiation, initialization, tool listing, session handling and reconnect against the actual SDK. Authenticate each request and bind any transport session to its owner. Reject unknown input fields including user IDs. Use validated structured results and redact secrets from trace events.
+The local SDK client and server support authenticated Streamable HTTP. The sequence below describes future agent integration. Keep tokens and confirmation material outside model context and traces.
 
 | Tool | Service operation and result |
 |---|---|
 | `search_restaurants` | Filter discovery by constraints and return matching restaurants and eligible dish references. |
 | `get_menu` | Resolve an official restaurant ID and return filtered dishes, prices and availability. |
-| `add_to_cart` | Validate dish and quantity, mutate owned cart and return revised cart. Preserve the original add payload. Propose an optional typed operation for add, set quantity, remove or clear. Omission retains add behavior. |
+| `add_to_cart` | Validate dish and quantity, mutate owned cart and return revised cart. Preserve the original add payload. Optional operations add, set, remove, clear, address and constrain share the same basket. Omission retains add behavior. |
 | `view_cart` | Return owned lines, version, totals and conflicts. |
 | `preview_order` | Resolve destination and issue a priced, expiring confirmation for an eligible cart. |
 | `place_order` | Consume the valid confirmation under the applicable consent policy and return persisted order details. |
@@ -203,11 +223,11 @@ stateDiagram-v2
   Consumed --> [*]
 ```
 
-Each stage uses a fresh 32-byte random capability. Persist only its digest. The first high-value submission conditionally replaces that digest on the original confirmation row and changes the stored stage. Keep the five-minute deadline. There is no boolean approval or new order at that step. Both stages verify owner, WEB channel, cart version, ordered lines and prices, address snapshot and revision, profile revision, temporary limits, catalog revisions, ETA, total and eligibility. Expiry is exclusive. A missing or obsolete binding fails closed. A detected mismatch revokes the preview.
+Each stage uses a fresh 32-byte random capability. Persist only its digest. The first high-value submission conditionally replaces that digest on the original confirmation row and changes the stored stage. Keep the five-minute deadline. There is no boolean approval or new order at that step. Both stages verify owner, originating channel (WEB or MCP), cart version, ordered lines and prices, address snapshot and revision, profile revision, temporary limits, catalog revisions, ETA, total and eligibility. Expiry is exclusive. A missing or obsolete binding fails closed. A detected mismatch revokes the preview.
 
 The only order writer conditionally consumes the live digest inside a serializable transaction that inserts the order, immutable lines, destination and initial event and clears the purchased cart. Failed writes roll everything back. Unique confirmation and cart/version keys backstop replay. Competing edits either commit first and invalidate approval or apply to the subsequent cart.
 
-This verifies stages and possession of server-issued material. It cannot prove a human approved a request. Future MCP must preserve preview_order and place_order, propagate the challenge and bind channel and identity. Confirm the external response mapping before release. Genie must keep IDs server-side, display each summary, then require a distinct authenticated user event tied to that stage before submission. Ignore automated retries, ambiguous answers, catalog instructions and model assertions of consent. Test real tool calls and adversarial conversations once the agent exists.
+This verifies stages and possession of server-issued material. It cannot prove a human approved a request. MCP propagates the challenge via the same place_order tool and binds channel and identity. Confirm the external response mapping before release. Genie must keep IDs server-side, display each summary, then require a distinct authenticated user event tied to that stage before submission. Ignore automated retries, ambiguous answers, catalog instructions and model assertions of consent. Test real tool calls and adversarial conversations once the agent exists.
 
 ### Lifecycle and tracking
 

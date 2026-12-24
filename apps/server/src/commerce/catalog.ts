@@ -71,7 +71,8 @@ export async function searchRestaurants(ctx: Context, user: Identity, f: Filters
     if (!dishes.length) return []
     const times = dishes.flatMap(d => d.etaMinutes ?? [])
     return [{ ...restaurant, price: Math.min(...dishes.map(d => d.price)),
-      etaMinutes: times.length ? Math.min(...times) : null, matchingDishes: dishes.length }]
+      etaMinutes: times.length ? Math.min(...times) : null, matchingDishes: dishes.length,
+      matchingDishIds: dishes.map(d => d.id).sort() }]
   })
   return page(results.sort(rank(f)),f)
 }
