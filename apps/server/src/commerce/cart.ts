@@ -17,6 +17,7 @@ type Basket = Prisma.CartGetPayload<{ include: typeof graph }>
 type Change =
   | { kind: 'add', dishId: string, quantity: number, restaurantId?: string | undefined }
   | { kind: 'set', dishId: string, quantity: number }
+  | { kind: 'replace', dishId: string, replacementId: string }
   | { kind: 'remove', dishId: string }
   | { kind: 'clear' }
   | { kind: 'address', addressId: string }
@@ -134,7 +135,13 @@ export function mutateCart(ctx: Context, user: Identity, change: Change) {
       const existing = cart.items.find(i => i.dishId === dishId)
       const where = { cartId_dishId: { cartId, dishId } }
       if (change.kind !== 'add' && !existing) throw new ApiError(404,'item_not_found')
-      if (change.kind === 'remove') {
+      if (change.kind === 'replace') {
+        const next = await tx.dish.findUnique({ where:{id:change.replacementId} })
+        if (!next) throw new ApiError(404,'dish_not_found')
+        if (next.restaurantId !== existing!.dish.restaurantId) throw new ApiError(409,'mixed_restaurants')
+        if (cart.items.some(i=>i.dishId===next.id)) throw new ApiError(409,'item_already_present')
+        await tx.cartItem.update({where,data:{dishId:next.id}})
+      } else if (change.kind === 'remove') {
         await tx.cartItem.delete({ where })
       } else {
         checkQuantity(change.quantity)
@@ -151,7 +158,7 @@ export function mutateCart(ctx: Context, user: Identity, change: Change) {
     const limits = storedCart.parse(cart.constraints ?? {})
     await bump(tx,cart,ctx.now(),addressId ? { ...limits,addressId } : limits)
     const updated = await summary(tx,ctx,user,await load(tx,user))
-    if (change.kind === 'add' || change.kind === 'set') enforce(updated)
+    if (change.kind === 'add' || change.kind === 'set' || change.kind === 'replace') enforce(updated)
     return updated.view
   })
 }

@@ -4,7 +4,7 @@ Twiggy Genie is a solo project for India AI Open Round 2, AI Engineer (Build). T
 
 ## Development status
 
-The repository includes dataset validation, a transactional catalog loader, PostgreSQL migrations and an Express API for identity, profiles, addresses, restaurant discovery, carts and simulated orders. The web workspace is a placeholder. A stateless MCP server and typed SDK client are available locally. The conversational agent and public deployment are still planned.
+The repository includes dataset validation, a transactional catalog loader, PostgreSQL migrations and an Express API for identity, profiles, addresses, restaurant discovery, carts and simulated orders. The web workspace is a placeholder. A stateless MCP server and typed SDK client are available locally. The backend includes an authenticated Genie conversation API. Public deployment is pending.
 
 The npm workspaces are `apps/server`, `apps/web` and `packages/shared`. See [architecture](ARCHITECTURE.md) for the database design and planned service boundaries.
 
@@ -141,6 +141,33 @@ After building, run `node --env-file=.env --import tsx scripts/db/contention.ts`
 
 Set `TRAVEL_SPEED_KMH` (default 20) and `ORDER_STEP_SECONDS` (default 15) in the runtime environment. The demo simulator advances through PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY and DELIVERED. Only PLACED and ACCEPTED may be cancelled. See [architecture](ARCHITECTURE.md) for timing, recovery and transaction boundaries.
 
+## Genie conversation API
+
+The server uses `ai@7.1.20` with `@ai-sdk/google@4.0.149`. Set `GEMINI_API_KEY` in the ignored environment file. `GENIE_MODEL` defaults to [gemini-3.5-flash-lite](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite). Account access and quotas depend on the provider. No model key is required to run CI or use the underlying REST and MCP APIs. Run `npm run build` then `npm start`. Include `127.0.0.1` in `MCP_HOSTS` for the internal SDK client.
+
+All requests require the current user's Bearer token. Use JSON for writes. The server assigns message roles. Never submit credentials in chat.
+
+| Method | Path | Contract |
+|---|---|---|
+| POST | `/api/genie/conversations` | `{}` → 201 with id, createdAt and updatedAt |
+| GET | `/api/genie/conversations` | conversations array of the 50 most recently updated owned conversations |
+| GET | `/api/genie/conversations/:id/messages` | messages array with role, content, sequence and createdAt, last 100 in chronological order |
+| POST | `/api/genie/chat` | requestId (fresh UUID per turn), message (1–1200 characters), optional conversationId. Omission starts a new conversation. |
+
+Example first turn
+
+```json
+{"requestId":"b97e884d-937b-4b0d-a6e3-cfa0517d9875","message":"Recommend vegetarian food under ₹350 in Pune, no dairy"}
+```
+
+Reuse the returned conversationId for follow-ups. Keep requestId identical for retries of one message. A duplicate or overlapping request returns 409. Read history and verify cart and order state before resubmitting an interrupted action.
+
+Each accepted turn returns conversationId, requestId, type, message, trace and metrics. Types include restaurants, menu, cart, clarification, preview, declined, order, secure_settings and error. Optional fields are restaurants, menu, cart, preview, pendingStage, receipt and error. Commerce payloads follow the MCP contracts below with confirmation capabilities removed. Treat all display strings as untrusted text. Show the full preview and any warnings. Trace entries include tool, optional operation, status and ms. Metrics include toolCalls, latencyMs and usage with inputTokens and outputTokens when reported. Null usage means no provider measurement. Errors such as provider_unavailable or outcome_unknown are turn results. HTTP authentication, validation, ownership and throttling failures use the normal API errors.
+
+Ask for checkout to review the order. In a **separate message** reply `confirm`. Above ₹2,000, wait for the additional preview and send `confirm high value` as a further message. A different message drops pending authority. Request another preview if interrupted. Genie never asks for a password to relax limits. Listed allergens cannot establish freedom from cross-contamination.
+
+Run `npm run test -- tests/agent.test.ts` for scripted planner proposals against an actual local MCP server with isolated PostgreSQL fixtures. These tests do not measure live Gemini accuracy. A separate bounded live Gemini smoke run used two isolated identities and synthetic fixtures. It verified discovery, clarification, cart editing, direct dietary and allergen rejections, an injection attempt and both checkout paths over real MCP. This provides integration evidence only. The current response is a single JSON object. Browser UI, token streaming and persistent preference memory remain future work.
+
 ## MCP access
 
 The server exposes `/mcp` through the official [TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk/blob/v1.x/docs/server.md) pinned to `@modelcontextprotocol/sdk@1.32.3`. The local endpoint is `http://127.0.0.1:3001/mcp` by default. This is a remote-capable transport. No public deployment is provided yet.
@@ -187,7 +214,7 @@ The [Zod contracts](apps/server/src/mcp/contracts.ts) generate JSON Schemas for 
 
 **Filters** include city, cuisine, name, dish, diet, allergens (array), minPrice, maxPrice, budget, minRating (0–5), spiceLevel (0–5), maxEta, isOpen (boolean), addressId, sort (rating, name, price or eta), limit (1–50, default 20) and offset (0–10000, default 0). Name and rating refer to the restaurant during discovery and the dish on menus. Discovery defaults to open venues. Results always respect saved restrictions. Search filters narrow only the current lookup.
 
-**Cart edits** accept `{"operation":"add","dishId":"<dish-id>","quantity":2}` or omit operation for the same add. Use `set` with dishId and absolute quantity, `remove` with dishId, `clear` alone, `address` with addressId, or `constrain` with a nonempty constraints object containing any of diet, allergens, budget or maxEta. Quantities range from 1 to 99. Set binding limits before discovery with, for example, `{"operation":"constrain","constraints":{"budget":350,"allergens":["soy"]}}`. No tool can reset them.
+**Cart edits** accept `{"operation":"add","dishId":"<dish-id>","quantity":2}` or omit operation for the same add. Use `set` with dishId and absolute quantity, `replace` with dishId and replacementId (same venue, retains quantity), `remove` with dishId, `clear` alone, `address` with addressId, or `constrain` with a nonempty constraints object containing any of diet, allergens, budget or maxEta. Quantities range from 1 to 99. Set binding limits before discovery with, for example, `{"operation":"constrain","constraints":{"budget":350,"allergens":["soy"]}}`. No tool can reset them.
 
 **Result fields**
 

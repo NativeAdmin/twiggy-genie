@@ -17,6 +17,7 @@ const search = limits.extend({
 const edit = z.union([
   commerce.add.extend({operation:z.literal('add').default('add')}),
   z.strictObject({operation:z.literal('set'), dishId, quantity}),
+  z.strictObject({operation:z.literal('replace'), dishId, replacementId:dishId}),
   z.strictObject({operation:z.literal('remove'), dishId}),
   z.strictObject({operation:z.literal('clear')}),
   z.strictObject({operation:z.literal('address'), addressId:id}),

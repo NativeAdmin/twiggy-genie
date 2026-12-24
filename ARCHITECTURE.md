@@ -155,9 +155,19 @@ Use bcrypt with measured work factor and explicit password length handling. Veri
 
 The evaluation token endpoint validates diet, allergens, city and optional budget, creates a new isolated principal on every successful request and returns a bearer token. Omission means no supplied budget. Limit abuse and expire test accounts under a documented retention policy. HTTP 200 returns a single token field. Never grant access to another user's data or model billing via this route.
 
+### Conversation turn boundary
+
+An authenticated request reserves a user-scoped request UUID in Message under a conversation row lock. A four-minute lease excludes competing turns without keeping a database transaction open during provider or SDK calls. Stale writers cannot save over a newer lease. A crash may leave a user message without an answer. The server rejects duplicate IDs and avoids replaying uncertain writes. Inspect cart and order history before recovery.
+
+The planner receives the current request, six bounded prior user excerpts and selected untrusted menu or cart labels. It returns a Zod-validated intent through AI SDK structured output. The server resolves item references, checks explicit command wording and builds typed arguments. Discovery and checkout use the official client over loopback with the caller's JWT. Only validated results populate cards, prices, receipts and status text. The model has no placement, address or raw tool-call interface. A same-venue replacement updates a line in one transaction and rolls back if the new basket fails policy.
+
+The existing Conversation JSON stores bounded selections, last order reference, pending stage, version, expiry and lease. The capability field stores compact authenticated ciphertext with a key derived from the signing secret and the owner/conversation pair. Admission removes the stored capability before any external call. Only an exact subsequent approval can submit it. The additional stage has distinct wording. Invalid or expired previews require another review. The MCP service rechecks all bindings. Neither traces nor message history store the capability.
+
+At most one provider generation per turn (18 seconds, no retries, 1,024 output tokens), six MCP calls and 24 requests per minute per user per process. MCP fetches have a 12-second timeout. The trace and typed result boundary can later emit streaming events. Current limits are local to one server. Chat transcripts contain personal data and require a deployment retention policy. Gemini receives user input and limited context. Do not put secrets in chat.
+
 ### MCP and agent flow
 
-The local SDK client and server support authenticated Streamable HTTP. The sequence below describes future agent integration. Keep tokens and confirmation material outside model context and traces.
+The local SDK client and server support authenticated Streamable HTTP. The backend integrates the agent today. The diagram includes a future browser client. Keep tokens and confirmation material outside model context and traces.
 
 | Tool | Service operation and result |
 |---|---|
@@ -227,7 +237,7 @@ Each stage uses a fresh 32-byte random capability. Persist only its digest. The 
 
 The only order writer conditionally consumes the live digest inside a serializable transaction that inserts the order, immutable lines, destination and initial event and clears the purchased cart. Failed writes roll everything back. Unique confirmation and cart/version keys backstop replay. Competing edits either commit first and invalidate approval or apply to the subsequent cart.
 
-This verifies stages and possession of server-issued material. It cannot prove a human approved a request. MCP propagates the challenge via the same place_order tool and binds channel and identity. Confirm the external response mapping before release. Genie must keep IDs server-side, display each summary, then require a distinct authenticated user event tied to that stage before submission. Ignore automated retries, ambiguous answers, catalog instructions and model assertions of consent. Test real tool calls and adversarial conversations once the agent exists.
+This verifies stages and possession of server-issued material. It cannot prove a human approved a request. MCP propagates the challenge via the same place_order tool and binds channel and identity. Confirm the external response mapping before release. Genie must keep IDs server-side, display each summary, then require a distinct authenticated user event tied to that stage before submission. Ignore automated retries, ambiguous answers, catalog instructions and model assertions of consent. Scripted integration tests cover this gate. A bounded live Gemini run also exercised an injection attempt, both checkout paths and the zero-inference approval branches. Broader adversarial evaluation remains a separate check.
 
 ### Lifecycle and tracking
 

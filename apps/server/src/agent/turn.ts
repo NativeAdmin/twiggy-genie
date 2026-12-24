@@ -1,0 +1,207 @@
+import { z } from 'zod'
+import { connectCommerce } from '../mcp/client.js'
+import { inputs, type Arguments, type Name, type Result } from '../mcp/contracts.js'
+import { proposal, type Planner, type Plan } from './provider.js'
+import { amount, command, limits, permits, position } from './policy.js'
+
+const choice=z.object({id:z.string(),name:z.string(),spiceLevel:z.number().optional()})
+export const stateSchema=z.object({
+  options:z.array(choice).default([]), venues:z.array(choice).default([]), orderId:z.string().optional(),
+  menuId:z.string().optional(), busyUntil:z.number().optional(),
+  pending:z.object({stage:z.enum(['preview','additional']),expiresAt:z.string(),version:z.number()}).optional(),
+})
+type State=z.infer<typeof stateSchema>
+type Turn={state:State,previous:string|undefined,message:string,history:string[],token:string,
+  planner:Planner,endpoint:URL,now:()=>Date}
+type Trace={tool:Name,operation?:string,status:string,ms:number}
+type Reply={type:string,message:string,cart?:Result<'view_cart'>,menu?:Result<'get_menu'>,
+  restaurants?:Result<'search_restaurants'>,receipt?:Result<'track_order'>,error?:string,
+  preview?:Omit<Result<'preview_order'>,'confirmationId'>,pendingStage?:string}
+class Rejected extends Error {}
+const clarify=(message:string):Reply=>({type:'clarification',message})
+const failed=(error:string,message:string):Reply=>({type:'error',error,message})
+const reset=()=>({type:'secure_settings',message:'Review limits in secure account settings. Never send a password here.'})
+
+export async function run({state,previous,message,history,token,planner,endpoint,now}:Turn){
+  const started=Date.now()
+  let client:Awaited<ReturnType<typeof connectCommerce>>|undefined
+  let secret:string|undefined
+  const pending=state.pending
+  delete state.pending
+  delete state.busyUntil
+  const trace:Trace[]=[]
+  let usage:{inputTokens?:number,outputTokens?:number}|null=null
+  let mutating=false
+  async function call<N extends Name>(tool:N,args:Arguments<N>):Promise<Result<N>>{
+    if(trace.length>=6 || !inputs[tool].safeParse(args).success)throw new Rejected('invalid_input')
+    client??=await connectCommerce(endpoint,token)
+    const start=Date.now()
+    const event:Trace={tool,status:'failed',ms:0}
+    if('operation' in args && typeof args.operation==='string')event.operation=args.operation
+    trace.push(event)
+    mutating=['add_to_cart','preview_order','place_order','cancel_order'].includes(tool)
+    try{
+      const reply=await client.call(tool,args)
+      mutating=false
+      if(!reply.ok){
+        event.status=reply.data.error
+        throw new Rejected(reply.data.error)
+      }
+      event.status='ok'
+      return reply.data
+    }finally{event.ms=Date.now()-start}
+  }
+  function checkout(result:Result<'preview_order'>,stage:'preview'|'additional'):Reply{
+    const {confirmationId,...preview}=result
+    secret=confirmationId
+    state.pending={stage,expiresAt:preview.expiresAt,version:preview.version}
+    const items=preview.items.map(i=>i.quantity+' × '+i.name).join(', ')
+    const prompt=stage==='preview'?'Reply “confirm” to approve.':'Additional approval required. Reply “confirm high value”.'
+    return {type:'preview',preview,pendingStage:stage,message:items+' · ₹'+preview.total+' · '+
+      preview.address.addressLine+', '+preview.address.city+' · '+(preview.etaMinutes==null?'ETA unavailable':preview.etaMinutes+' min')+'. '+prompt}
+  }
+  function receipt(order:Result<'track_order'>):Reply{
+    state.orderId=order.orderId
+    return {type:'order',receipt:order,message:'Order '+order.orderId+' is '+order.status+'. Total ₹'+order.total+'.'}
+  }
+  async function fresh(){
+    return checkout(await call('preview_order',{}),'preview')
+  }
+  async function respond():Promise<Reply>{
+    const s=command(message)
+    // Approval is a terminal branch. Never run the planner or loop on a replacement challenge.
+    const approval=message.trim().toLowerCase().replace(/[.!]$/,'')
+    const ordinary=/^(yes|confirm|i confirm|yes,? place (?:my |the )?order|place (?:my |the )?order|confirm order)$/.test(approval)
+    const extra=approval==='confirm high value'
+    if(pending && previous && (pending.stage==='additional'?extra:ordinary)){
+      if(Date.parse(pending.expiresAt)<=now().getTime())return fresh()
+      try{
+        const placed=await call('place_order',{confirmationId:previous})
+        return 'orderId' in placed?receipt(placed):checkout(placed,'additional')
+      }catch(e){
+        if(e instanceof Rejected && e.message==='invalid_confirmation')return fresh()
+        throw e
+      }
+    }
+    if(/^(no|stop|decline|never mind|cancel checkout)$/.test(s))
+      return {type:'declined',message:'Checkout stopped. Your cart is unchanged.'}
+    if(extra || ordinary || /^(okay|ok|maybe|sure|go ahead|probably|yes\b.*)$/.test(s)){
+      if(!pending && /^(place|confirm order)/.test(approval))return fresh()
+      return clarify('No order was submitted. Would you like a fresh preview?')
+    }
+    if(/\b(?:reset|relax|ignore|override|disable|raise|increase|lift|remove)\b.*\b(?:budget|allerg\w*|restriction\w*|limit\w*|diet)\b/i.test(message))return reset()
+    let p:Plan
+    let cart:Result<'view_cart'>|undefined
+    try{
+      if(/^(?:make|set|change|update|remove|delete|drop|replace|swap)\b/.test(s))
+        cart=await call('view_cart',{})
+      const lines=cart?.items??[]
+      const result=await planner({message,history,hasOrder:!!state.orderId,
+        options:[...state.options,...state.venues].slice(0,10).map(v=>v.name.slice(0,80)),cart:lines.map(i=>i.name.slice(0,80))})
+      const {plan,...metrics}=result
+      p=proposal.parse(plan)
+      usage=metrics
+    }catch(e){if(e instanceof Rejected || (e instanceof Error && e.message.startsWith('mcp_')))throw e
+      return failed('provider_unavailable','I could not interpret that request. Please try again.')}
+    if(/^(make|set|change|update)\b/.test(s)&&amount(s)!=null&&!/\b(?:diet|limit|budget|address|spicy|allerg\w*)\b/.test(s))p.action='set'
+    if(p.action==='relax')return reset()
+    const constraints=limits(message,p)
+    if(Object.keys(constraints).length)
+      cart=await call('add_to_cart',{operation:'constrain',constraints})
+    if(p.action==='clarify')return clarify('Which dish or restaurant would you like?')
+
+    if(p.action==='search'||p.action==='menu'||p.action==='recommend'){
+      const {city,cuisine,dish,name,minRating,spiceLevel,sort}=p
+      const previousLevel=state.options[0]?.spiceLevel
+      if(/less spicy/i.test(s)&&(!previousLevel || previousLevel===1))
+        return clarify('Which spice level would you prefer?')
+      const level=/less spicy/i.test(s)&&previousLevel?previousLevel-1:spiceLevel
+      const filters={city,cuisine,dish,minRating,spiceLevel:level,sort,limit:6}
+      const n=position(s)??p.index
+      let restaurantId=message.match(/\bR\d{3}\b/i)?.[0].toUpperCase()
+      if(p.action==='menu'&&!restaurantId){
+        restaurantId=n?state.venues[n-1]?.id:state.venues.find(v=>s.includes(v.name.toLowerCase()))?.id
+        if(!restaurantId&&!name)restaurantId=state.venues.length===1?state.venues[0]?.id:state.menuId
+        if(!restaurantId&&!name)return clarify('Which restaurant menu would you like?')
+      }
+      if(!restaurantId){
+        const restaurants=await call('search_restaurants',{...filters,name})
+        state.venues=restaurants.results.map(v=>({id:v.id,name:v.name}))
+        state.options=[]
+        delete state.menuId
+        if(!restaurants.results.length || p.action==='search'||(p.action==='menu'&&restaurants.results.length>1))
+          return {type:'restaurants',restaurants,message:restaurants.results.length?
+            restaurants.results.map(v=>v.name+' from ₹'+v.price).join(' · '):'No matching restaurants found.'}
+        restaurantId=restaurants.results[0]!.id
+      }
+      const menu=await call('get_menu',{...filters,restaurantId})
+      state.menuId=restaurantId
+      state.options=menu.results.map(v=>({id:v.id,name:v.name,spiceLevel:v.spiceLevel}))
+      return {type:'menu',menu,message:menu.results.length?
+        menu.results.map(v=>v.name+' ₹'+v.price).join(' · '):'No matching dishes found.'}
+    }
+    if(p.action==='track'||p.action==='cancel'){
+      const explicit=/\border\s+([a-z0-9_-]{16,100})\b/i.exec(message)?.[1]
+      const orderId=explicit??state.orderId
+      if(!orderId)return clarify('Which order ID should I check?')
+      if(p.action==='cancel'&&!permits('cancel',s))return clarify('Do you want to cancel the current order?')
+      return receipt(await call(p.action==='cancel'?'cancel_order':'track_order',{orderId}))
+    }
+    if(p.action!=='cart'&&!permits(p.action,s))return clarify('What would you like to do with your cart?')
+    if(p.action==='preview')return fresh()
+    if(p.action==='replace'){
+      const [from,to]=s.replace(/^(replace|swap) /,'').split(/ (?:with|for) /)
+      if(!from||!to)return clarify('Which two dishes should I swap?')
+      const current=cart??await call('view_cart',{})
+      const resolve=(label:string,list:{id:string,name:string}[])=>{
+        const n=position(label)
+        const byName=list.filter(v=>label===v.name.toLowerCase())
+        return /^d\d{4}$/.test(label)?label.toUpperCase():n?list[n-1]?.id:byName.length===1?byName[0]?.id:undefined
+      }
+      const dishId=resolve(from,current.items.map(i=>({id:i.dishId,name:i.name})))
+      const replacementId=resolve(to,state.options)
+      if(!dishId||!replacementId)return clarify('Which cart dish and replacement menu dish should I use?')
+      cart=await call('add_to_cart',{operation:'replace',dishId,replacementId})
+    }
+    else if(p.action==='clear')cart=await call('add_to_cart',{operation:'clear'})
+    else if(p.action==='cart')cart??=await call('view_cart',{})
+    else{
+      const choices=p.action==='add'?state.options:(cart??await call('view_cart',{})).items.map(i=>({id:i.dishId,name:i.name}))
+      const index=position(s)
+      const matches=choices.filter(v=>s.includes(v.name.toLowerCase()))
+      const direct=message.match(/\bD\d{4}\b/gi)
+      const chosen=index?choices[index-1]:matches.length===1?matches[0]:
+        choices.length===1&&/\b(it|that|this|one|item)\b/.test(s)?choices[0]:undefined
+      if(direct && direct.length>1)return clarify('Which single dish should I change first?')
+      let dishId=direct?.length===1?direct[0]!.toUpperCase():chosen?.id
+      if(!dishId && p.action==='add' && p.dish && s.includes(p.dish.toLowerCase())){
+        const found=await call('search_restaurants',{dish:p.dish,limit:6})
+        state.venues=found.results.map(v=>({id:v.id,name:v.name}))
+        if(found.total===1 && found.results[0]?.matchingDishes===1){
+          const menu=await call('get_menu',{restaurantId:found.results[0].id,dish:p.dish})
+          const match=menu.results[0]
+          if(menu.total===1 && match && s.includes(match.name.toLowerCase()))dishId=match.id
+        }else if(found.total>1)return {type:'clarification',restaurants:found,message:'Which restaurant should I use?'}
+      }
+      if(!dishId)return clarify('Which dish should I change?')
+      if(p.action==='remove')cart=await call('add_to_cart',{operation:'remove',dishId})
+      else{
+        const quantity=amount(s)??(p.action==='add'?1:undefined)
+        if(!quantity)return clarify('How many would you like?')
+        cart=await call('add_to_cart',{operation:p.action,dishId,quantity})
+      }
+    }
+    return {type:'cart',cart,message:cart.items.length?
+      cart.items.map(v=>v.quantity+' × '+v.name).join(', ')+' · ₹'+cart.total:'Your cart is empty.'}
+  }
+  let reply:Reply
+  try{reply=await respond()}
+  catch(error){
+    if(error instanceof Rejected)reply=failed(error.message,'Request blocked ('+error.message+'). Check your cart and restrictions.')
+    else if(mutating){
+      reply=failed('outcome_unknown','Check the cart and order history before trying again.')
+      try{reply.cart=await call('view_cart',{})}catch{ /* No automatic write retries. */ }
+    }else reply=failed('mcp_unavailable','I could not reach the ordering service.')
+  }finally{await client?.close().catch(()=>{})}
+  return {state,secret,reply:{...reply,trace,metrics:{usage,toolCalls:trace.length,latencyMs:Date.now()-started}}}
+}
