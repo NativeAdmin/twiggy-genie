@@ -47,7 +47,9 @@ const dish = z.strictObject({
   id:dishId, restaurantId, name:text, vegType:z.enum(['veg','egg','nonveg']), jainFriendly:z.boolean(),
   allergens, spiceLevel:spice, rating, price:money, prepMinutes:count, etaMinutes, isOpen:z.boolean(),
 })
-const page = z.strictObject({total:count, limit:count, offset:count})
+const page = z.strictObject({total:count, limit:count, offset:count,matchedDishCount:count,
+  noMatch:z.strictObject({city:text,diet,allergens,budget:money.nullable(),maxEta:etaMinutes,
+    spiceLevel:spice.nullable(),fastestMinutes:etaMinutes}).optional()})
 const line = z.strictObject({dishId, name:text, quantity, unitPrice:money, subtotal:money})
 const cart = z.strictObject({
   version:count, addressId:id.nullable(), restaurant:restaurant.nullable(),

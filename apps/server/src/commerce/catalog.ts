@@ -45,7 +45,8 @@ async function eligible(ctx: Context, user: Identity, f: Filters, menuId?: strin
   if (menuId && !rows.length) throw new ApiError(404, 'restaurant_not_found')
   const ceiling = Math.min(p.budget ?? Infinity, f.maxPrice ?? Infinity)
   if ((f.minPrice ?? 0) > ceiling) throw new ApiError(400, 'invalid_price_range')
-  return rows.map(r => {
+  let fastest: number | null = null
+  const candidates = rows.map(r => {
     const target = address?.city === r.city ? address : null
     if (!target && (p.maxEta || f.sort === 'eta')) throw new ApiError(409, 'delivery_address_required')
     const match = matches(r.cuisine, f.cuisine) && (menuId || matches(r.name, f.name))
@@ -56,6 +57,7 @@ async function eligible(ctx: Context, user: Identity, f: Filters, menuId?: strin
         || (menuId && d.rating < (f.minRating ?? 0)) || d.pricePaise < (f.minPrice ?? 0)
         || d.pricePaise > ceiling || (f.spiceLevel !== undefined && f.spiceLevel !== d.spiceLevel)) return []
       const eta = target ? etaMinutes(r,target,d.prepMinutes,ctx.speed) : null
+      if (eta !== null) fastest = Math.min(fastest ?? Infinity, eta)
       if (p.maxEta && eta && eta > p.maxEta) return []
       return [{ id: d.id, restaurantId: d.restaurantId, name: d.name, vegType: d.vegType,
         jainFriendly: d.jainFriendly, allergens: d.allergens, spiceLevel: d.spiceLevel, rating: d.rating,
@@ -63,10 +65,18 @@ async function eligible(ctx: Context, user: Identity, f: Filters, menuId?: strin
     })
     return { restaurant: restaurantInfo(r), dishes }
   })
+  // Count before pagination. Only compare ETAs of otherwise eligible dishes.
+  const matchedDishCount = candidates.reduce((n,r)=>n+r.dishes.length,0)
+  const summary = matchedDishCount ? {matchedDishCount} : {matchedDishCount,noMatch:{
+    city: candidates[0]?.restaurant.city ?? city, diet:p.diet!, allergens:p.allergens ?? [],
+    budget:Number.isFinite(ceiling)?inr(ceiling):null, maxEta:p.maxEta??null,
+    spiceLevel:f.spiceLevel??null, fastestMinutes:fastest,
+  }}
+  return { candidates, summary }
 }
 
 export async function searchRestaurants(ctx: Context, user: Identity, f: Filters) {
-  const rows = await eligible(ctx,user,f)
+  const {candidates:rows,summary} = await eligible(ctx,user,f)
   const results = rows.flatMap(({restaurant,dishes}) => {
     if (!dishes.length) return []
     const times = dishes.flatMap(d => d.etaMinutes ?? [])
@@ -74,10 +84,11 @@ export async function searchRestaurants(ctx: Context, user: Identity, f: Filters
       etaMinutes: times.length ? Math.min(...times) : null, matchingDishes: dishes.length,
       matchingDishIds: dishes.map(d => d.id).sort() }]
   })
-  return page(results.sort(rank(f)),f)
+  return { ...summary, ...page(results.sort(rank(f)),f) }
 }
 
 export async function getMenu(ctx: Context, user: Identity, id: string, f: Filters) {
-  const result = (await eligible(ctx,user,f,id))[0]!
-  return { restaurant: result.restaurant, ...page(result.dishes.sort(rank(f)),f) }
+  const {candidates,summary} = await eligible(ctx,user,f,id)
+  const result = candidates[0]!
+  return { ...summary, restaurant: result.restaurant, ...page(result.dishes.sort(rank(f)),f) }
 }

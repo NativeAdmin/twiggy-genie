@@ -10,7 +10,7 @@ import { run, stateSchema } from './turn.js'
 
 const id=z.string().regex(/^[\w-]{1,100}$/)
 const body=z.strictObject({
-  conversationId:id.optional(), requestId:z.uuid(),
+  conversationId:id.optional(), requestId:z.uuid(), previewRequestId:z.uuid().optional(),
   message:z.string().trim().min(1).max(1200).refine(s=>
     !/password|bearer\s|AIza[\w-]{20}|eyJ[\w-]+\.[\w-]+\.|[\w-]{43,}/i.test(s)),
 })
@@ -44,7 +44,7 @@ export function agentRoutes(db:PrismaClient,key:Uint8Array,now:()=>Date,planner:
     res.json({messages:conversation.messages.reverse()})
   })
   router.post('/chat',async(req,res)=>{
-    const {conversationId,requestId,message}=body.parse(req.body)
+    const {conversationId,requestId,message,previewRequestId}=body.parse(req.body)
     const userId=String(res.locals.uid)
     const cid=conversationId??digest('new',userId,requestId)
     const mid=digest('turn',userId,requestId)
@@ -53,13 +53,20 @@ export function agentRoutes(db:PrismaClient,key:Uint8Array,now:()=>Date,planner:
     // Reserve before I/O. Consume pending authority at admission so a crash fails closed.
     const admission=await db.$transaction(async tx=>{
       if(!conversationId)await tx.conversation.upsert({where:{id:cid},create:where,update:{}})
-      const locked=await tx.$queryRaw<Array<{id:string}>>`SELECT id FROM "Conversation"
-        WHERE id=${cid} AND "userId"=${userId} FOR UPDATE`
-      if(!locked.length)throw missing()
+      // PostgreSQL holds this row lock through admission. Prisma qualifies the table
+      // using the adapter schema even when the connection's search_path excludes it.
+      const locked=await tx.conversation.updateMany({where,data:{updatedAt:now()}})
+      if(locked.count!==1)throw missing()
       const row=await tx.conversation.findFirstOrThrow({where})
       const state=stateSchema.parse(row.constraints??{})
       if(state.busyUntil && state.busyUntil>Date.now())throw new ApiError(409,'turn_in_progress')
       const latest=await tx.message.findFirst({where:{conversationId:cid},orderBy:{sequence:'desc'}})
+      // A second tab must never authorize a different preview with an old button.
+      if(previewRequestId){
+        const before=await tx.message.findFirst({where:{conversationId:cid,role:'USER'},orderBy:{sequence:'desc'},select:{id:true}})
+        if(!row.pendingConfirmationId || before?.id!==digest('turn',userId,previewRequestId))
+          throw new ApiError(409,'stale_preview')
+      }
       const sequence=(latest?.sequence??0)+1
       const created=await tx.message.createMany({data:[{id:mid,conversationId:cid,role:'USER',content:message,sequence}],
         skipDuplicates:true})

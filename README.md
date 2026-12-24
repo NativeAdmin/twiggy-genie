@@ -4,9 +4,31 @@ Twiggy Genie is a solo project for India AI Open Round 2, AI Engineer (Build). T
 
 ## Development status
 
-The repository includes dataset validation, a transactional catalog loader, PostgreSQL migrations and an Express API for identity, profiles, addresses, restaurant discovery, carts and simulated orders. The web workspace is a placeholder. A stateless MCP server and typed SDK client are available locally. The backend includes an authenticated Genie conversation API. Public deployment is pending.
+The repository includes dataset validation, a transactional catalog loader, PostgreSQL migrations and an Express API for identity, profiles, addresses, restaurant discovery, carts and simulated orders. The Next.js web app supports conversational discovery, cart editing, approval and order history. A stateless MCP server and typed SDK client are available locally. The backend includes an authenticated Genie conversation API. Public deployment is pending.
 
 The npm workspaces are `apps/server`, `apps/web` and `packages/shared`. See [architecture](ARCHITECTURE.md) for the database design and planned service boundaries.
+
+## Web application
+
+Use Node 24 and npm workspaces from the repository root. On a fresh checkout run `npm ci` first. The frontend builds without credentials. For full local ordering configure the backend as described below. Keep backend credentials only in the ignored root environment, outside the web workspace.
+
+```sh
+npm run build
+npm start
+```
+
+In a second terminal run `npm run web:start` and open [Twiggy Genie](http://localhost:3000). For development use `npm run dev` and `npm run web:dev` in separate terminals. The site and the configured web origin must match exactly, including the hostname. Defaults are in [apps/web/.env.example](apps/web/.env.example). Put any overrides in `apps/web/.env.local` and restart Next.js.
+
+- `WEB_ORIGIN` defaults to `http://localhost:3000`. `BACKEND_ORIGIN` defaults to `http://127.0.0.1:3001`. Set both to exact HTTPS origins without trailing slashes when deploying. Keep them server-side. For Vercel use the web workspace and enable access to the workspace lockfile. Keep the Express server separate. Verify proxy timeouts, backend rate limits and trusted ingress before deployment.
+- Sign up or sign in on `/login`. The protected workspace lives at `/`. Set your city, diet, allergens, optional usual budget and delivery address. The city-center button fills approximate demonstration coordinates. Enter actual coordinates for more relevant delivery estimates. Account settings also provide password-verified reset of temporary checkout restrictions.
+- Ask Genie for suggestions. Example buttons fill the composer. Menu and cart controls use the same authenticated backend cart. Review the exact destination and total before submitting a new chat approval. An order above ₹2,000 needs another separate click. Browser approval messages include the preview turn's request UUID to reject replaced previews.
+- Completed chat turns display returned tool status and duration. Reopening a conversation restores text history. Request a fresh preview for checkout after switching threads or reloading. Open My orders and refresh for persisted simulated status events and eligible cancellation. No client timers simulate delivery.
+
+### Browser checks
+
+After building, run `npm exec -w @twiggy/web -- playwright install chromium --only-shell` once with `PLAYWRIGHT_BROWSERS_PATH` pointing at your browser cache. Then run `npm run test:web`. The suite starts Next.js and Express on loopback ports 3180 and 3181, uses an isolated PGlite database and scripts only model proposals. Authentication, cookies, MCP, checkout and order writes run through the actual application. No private data or provider keys are required. Screenshots of synthetic sessions remain in ignored `artifacts/phase8/`.
+
+Local verification passed 199 backend tests and five Chromium scenarios, including two-step checkout and stale-tab rejection. A separate live browser run with Gemini and a disposable development schema verified discovery, cart editing, preview, explicit placement, order history and cancellation. Browser testing covered desktop and phone-sized Chromium viewports. Cross-browser and public deployment verification remain open.
 
 ## Data and privacy
 
@@ -166,7 +188,7 @@ Each accepted turn returns conversationId, requestId, type, message, trace and m
 
 Ask for checkout to review the order. In a **separate message** reply `confirm`. Above ₹2,000, wait for the additional preview and send `confirm high value` as a further message. A different message drops pending authority. Request another preview if interrupted. Genie never asks for a password to relax limits. Listed allergens cannot establish freedom from cross-contamination.
 
-Run `npm run test -- tests/agent.test.ts` for scripted planner proposals against an actual local MCP server with isolated PostgreSQL fixtures. These tests do not measure live Gemini accuracy. A separate bounded live Gemini smoke run used two isolated identities and synthetic fixtures. It verified discovery, clarification, cart editing, direct dietary and allergen rejections, an injection attempt and both checkout paths over real MCP. This provides integration evidence only. The current response is a single JSON object. Browser UI, token streaming and persistent preference memory remain future work.
+Run `npm run test -- tests/agent.test.ts` for scripted planner proposals against an actual local MCP server with isolated PostgreSQL fixtures. These tests do not measure live Gemini accuracy. A separate bounded live Gemini smoke run used two isolated identities and synthetic fixtures. It verified discovery, clarification, cart editing, direct dietary and allergen rejections, an injection attempt and both checkout paths over real MCP. This provides integration evidence only. The current response is a single JSON object. Streaming and persistent preference memory remain future work.
 
 ## MCP access
 

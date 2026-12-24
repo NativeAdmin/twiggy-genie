@@ -2,7 +2,7 @@
 
 ## Implemented foundation
 
-The strict TypeScript workspaces include an Express server, shared types and currency conversion, and an empty web shell. The server validates configuration with Zod. It generates request IDs, sets security headers, restricts browser origins, limits JSON bodies and centralizes errors. Logs allow only event names, request IDs, durations, status and timestamps. Shutdown drains HTTP connections and disconnects Prisma. Liveness is independent of PostgreSQL. Readiness uses a bounded query through the Prisma 7 PostgreSQL adapter.
+The strict TypeScript workspaces include an Express server, shared types and currency conversion, and a Next.js App Router frontend. The server validates configuration with Zod. It generates request IDs, sets security headers, restricts browser origins, limits JSON bodies and centralizes errors. Logs allow only event names, request IDs, durations, status and timestamps. Shutdown drains HTTP connections and disconnects Prisma. Liveness is independent of PostgreSQL. Readiness uses a bounded query through the Prisma 7 PostgreSQL adapter.
 
 The [schema](apps/server/prisma/schema.prisma) and [migration](apps/server/prisma/migrations/20261222000000_initial/migration.sql) define the 14 models below. Their presence does not implement the associated features. PostgreSQL enforces references, unique keys, ranges and positive amounts. All currency columns store integer paise. Order items store a name, restaurant, price, quantity and snapshot independent of later catalog edits.
 
@@ -89,7 +89,7 @@ These are project decisions. They carry no official competition authority. Verif
 ```mermaid
 flowchart LR
   Browser[Browser] --> Web[Next.js on Vercel]
-  Browser -->|HTTPS REST and streams| API[Express on Railway]
+  Web -->|Server-side Bearer requests| API[Express on Railway]
   API --> Agent[Genie orchestrator]
   Agent -->|Vercel AI SDK| Model[Configurable Gemini Flash]
   Agent --> Client[Official MCP client]
@@ -101,14 +101,14 @@ flowchart LR
   Services --> DB[(Neon PostgreSQL)]
   Worker[Lifecycle worker] --> DB
   DB --> Events[Owned event replay]
-  Events -->|Authenticated SSE| Browser
+  Events -.->|Future authenticated SSE| Browser
 ```
 
 One Node.js server hosts Express, MCP, agent and a restartable worker. Genie connects over HTTP to the same deployed MCP URL as evaluators. Keep the MCP client server-side. Enforce import boundaries with static checks and test an unavailable MCP endpoint to prove there is no direct commerce fallback.
 
 | Workspace | Responsibility |
 |---|---|
-| `apps/web` | Next.js App Router, React, Tailwind CSS and shadcn/ui. Orange accents, warm neutrals, readable typography, consistent spacing, accessible contrast, focus and keyboard controls. Desktop history/chat/cart columns collapse to chat with mobile navigation and cart drawer. Render structured restaurant, dish, preview, confirmation, trace and tracking cards from verified results. |
+| `apps/web` | Next.js App Router, React, Tailwind CSS, Lucide and Radix Dialog following the shadcn/ui composition pattern. Orange accents, warm neutrals, readable typography, consistent spacing, accessible contrast, focus and keyboard controls. Desktop history/chat/cart columns collapse to chat with mobile navigation and cart drawer. Render structured restaurant, dish, preview, confirmation, trace and tracking cards from verified results. |
 | `apps/server` | Express with auth, profiles, restaurants, commerce, cart, orders, guardrails, mcp, agent, memory, tracking, middleware and configuration modules. Prisma models and migrations owned here. |
 | `packages/shared` | Strict TypeScript DTOs, Zod schemas, units and stable error codes. Keep secrets, Prisma clients and server implementations out of browser bundles. |
 | `data/official` and `scripts` | Ignored read-only inputs and future acquisition, validation and seed utilities. |
@@ -151,9 +151,15 @@ The commerce services enforce single-restaurant carts, ownership, cart revisions
 
 Proposed REST groups under `/api` cover signup/login/logout, profile and addresses, preferences, restaurants and menus, dishes, cart and lines, order preview, orders/history/detail/cancel, conversations and chat, and order event streams. Mutations use POST, PATCH or DELETE. Reads use GET. Validate payloads and outputs centrally. Map failures to stable errors with request IDs, including validation, unauthorized, unavailable resource, stale state and rate limit errors. Hide stack traces and foreign object existence.
 
-Use bcrypt with measured work factor and explicit password length handling. Verify JWT signature, approved algorithm, issuer, audience, expiry and active session revision. Propose short-lived browser tokens held in memory and authenticated fetch streaming for SSE. Reauthenticate on expiry. Restrict CORS to approved web origins, validate MCP Origin when present, require TLS in production and rate-limit login, token issuance and expensive model calls. Keep browser, delegated Genie and evaluator token audiences/scopes distinct. Do not let browser credentials or evaluator tokens bypass the Genie consent gate for an existing preview.
+Use bcrypt with measured work factor and explicit password length handling. Verify JWT signature, approved algorithm, issuer, audience, expiry and active session revision. Browser sessions use the server-side gateway described above. Authenticated event streaming is planned. Reauthenticate on expiry. Restrict CORS to approved web origins, validate MCP Origin when present, require TLS in production and rate-limit login, token issuance and expensive model calls. Keep browser, delegated Genie and evaluator token audiences/scopes distinct. Do not let browser credentials or evaluator tokens bypass the Genie consent gate for an existing preview.
 
 The evaluation token endpoint validates diet, allergens, city and optional budget, creates a new isolated principal on every successful request and returns a bearer token. Omission means no supplied budget. Limit abuse and expire test accounts under a documented retention policy. HTTP 200 returns a single token field. Never grant access to another user's data or model billing via this route.
+
+### Web session and ordering
+
+The browser sends same-origin requests to the Next.js gateway. The gateway checks the exact Origin and a custom header plus JSON content type on writes. Only explicitly allowed method and path pairs are forwarded to the fixed Express origin. Client authorization headers and arbitrary target URLs are ignored. Upstream redirects are disabled. Authentication responses set a one-hour HttpOnly SameSite=Lax cookie with Path=/ and no Domain. HTTPS uses Secure and the __Host- prefix. Plain HTTP is limited to loopback development. Logout clears the cookie and asks Express to revoke the session. Express verifies each protected request. Responses are private and uncached.
+
+The gateway has no direct order placement, preview or evaluation-token route. The review button sends a chat turn. Confirmation controls send exactly one authenticated turn per user gesture with a fresh request UUID and the displayed preview's request UUID. Under the conversation row lock the backend checks this optional reference against the latest user message before accepting a pending stage. The server alone handles the capability. Mutations wait for authoritative data. A failed request suspends approval controls and refreshes account, cart and order data. Interrupted writes are never automatically repeated. Manual order refresh reconciles persisted events. The web client renders text nodes and completed tool traces only.
 
 ### Conversation turn boundary
 

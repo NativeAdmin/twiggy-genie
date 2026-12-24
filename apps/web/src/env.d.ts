@@ -1,2 +1,2 @@
-// Workspace type boundary reserved for the future web client.
-export {}
+declare module 'server-only'
+declare module '*.css'

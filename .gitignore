@@ -79,3 +79,6 @@ temp/
 *.temp
 *.swp
 *~
+
+/artifacts/
+/apps/web/next-env.d.ts

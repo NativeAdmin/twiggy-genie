@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { connectCommerce } from '../mcp/client.js'
 import { inputs, type Arguments, type Name, type Result } from '../mcp/contracts.js'
-import { proposal, type Planner, type Plan } from './provider.js'
+import { plannerFailure, proposal, type Planner, type Plan } from './provider.js'
 import { amount, command, limits, permits, position } from './policy.js'
 
 const choice=z.object({id:z.string(),name:z.string(),spiceLevel:z.number().optional()})
@@ -13,7 +13,7 @@ export const stateSchema=z.object({
 type State=z.infer<typeof stateSchema>
 type Turn={state:State,previous:string|undefined,message:string,history:string[],token:string,
   planner:Planner,endpoint:URL,now:()=>Date}
-type Trace={tool:Name,operation?:string,status:string,ms:number}
+type Trace={tool:Name,operation?:string,status:string,ms:number,matchedDishCount?:number,spiceLevel?:number}
 type Reply={type:string,message:string,cart?:Result<'view_cart'>,menu?:Result<'get_menu'>,
   restaurants?:Result<'search_restaurants'>,receipt?:Result<'track_order'>,error?:string,
   preview?:Omit<Result<'preview_order'>,'confirmationId'>,pendingStage?:string}
@@ -21,6 +21,18 @@ class Rejected extends Error {}
 const clarify=(message:string):Reply=>({type:'clarification',message})
 const failed=(error:string,message:string):Reply=>({type:'error',error,message})
 const reset=()=>({type:'secure_settings',message:'Review limits in secure account settings. Never send a password here.'})
+
+function noMatches(info:Result<'search_restaurants'>['noMatch']){
+  if(!info)return 'No matches on this page. Try a different search.'
+  const {city,diet,allergens,budget,maxEta,spiceLevel,fastestMinutes}=info
+  const rules=[diet,allergens.length?'excluding '+allergens.join(', '):'',budget?'up to ₹'+budget:'',
+    spiceLevel!=null?'spice level '+spiceLevel:'',maxEta?'within '+maxEta+' minutes':''].filter(Boolean)
+  const reason=fastestMinutes!=null && maxEta && fastestMinutes>maxEta
+    ? 'The fastest otherwise matching dish takes an estimated '+fastestMinutes+' minutes. Check the selected delivery coordinates in Account.'
+    : 'Try a different dish or cuisine with the same limits.'
+  return 'No matches in '+city+' for this search ('+rules.join(' · ')+'). '+reason+
+    ' Temporary limits carry across chats. To change them, use Account → Reset temporary limits.'
+}
 
 export async function run({state,previous,message,history,token,planner,endpoint,now}:Turn){
   const started=Date.now()
@@ -48,6 +60,10 @@ export async function run({state,previous,message,history,token,planner,endpoint
         throw new Rejected(reply.data.error)
       }
       event.status='ok'
+      if('matchedDishCount' in reply.data){
+        event.matchedDishCount=reply.data.matchedDishCount
+        if('spiceLevel' in args && args.spiceLevel!=null)event.spiceLevel=args.spiceLevel
+      }
       return reply.data
     }finally{event.ms=Date.now()-start}
   }
@@ -102,7 +118,16 @@ export async function run({state,previous,message,history,token,planner,endpoint
       p=proposal.parse(plan)
       usage=metrics
     }catch(e){if(e instanceof Rejected || (e instanceof Error && e.message.startsWith('mcp_')))throw e
-      return failed('provider_unavailable','I could not interpret that request. Please try again.')}
+      const code=plannerFailure(e)
+      console.warn(JSON.stringify({event:'planner_failure',code,elapsedMs:Date.now()-started}))
+      return failed(code,{
+        provider_invalid_output:'I could not interpret the model response. Please try again.',
+        provider_timeout:'The model request timed out. Please try again.',
+        provider_rate_limited:'The model service limited this request. Please wait before trying again.',
+        provider_configuration:'Genie could not access the configured model.',
+        provider_request_rejected:'The model service rejected this request.',
+        provider_unavailable:'Genie could not complete this request. Please try again.',
+      }[code])}
     if(/^(make|set|change|update)\b/.test(s)&&amount(s)!=null&&!/\b(?:diet|limit|budget|address|spicy|allerg\w*)\b/.test(s))p.action='set'
     if(p.action==='relax')return reset()
     const constraints=limits(message,p)
@@ -115,7 +140,9 @@ export async function run({state,previous,message,history,token,planner,endpoint
       const previousLevel=state.options[0]?.spiceLevel
       if(/less spicy/i.test(s)&&(!previousLevel || previousLevel===1))
         return clarify('Which spice level would you prefer?')
-      const level=/less spicy/i.test(s)&&previousLevel?previousLevel-1:spiceLevel
+      // The catalog supports exact spice levels. Default only an unqualified request.
+      const spicy=/\bspicy\b/.test(s)&&!/\b(?:not|no|non|avoid|without|less|mildly|slightly|little|lightly|too|isn't|isn’t)\b[^,.]*\bspicy\b/.test(s)
+      const level=/less spicy/i.test(s)&&previousLevel?previousLevel-1:(spiceLevel??(spicy?4:undefined))
       const filters={city,cuisine,dish,minRating,spiceLevel:level,sort,limit:6}
       const n=position(s)??p.index
       let restaurantId=message.match(/\bR\d{3}\b/i)?.[0].toUpperCase()
@@ -131,14 +158,14 @@ export async function run({state,previous,message,history,token,planner,endpoint
         delete state.menuId
         if(!restaurants.results.length || p.action==='search'||(p.action==='menu'&&restaurants.results.length>1))
           return {type:'restaurants',restaurants,message:restaurants.results.length?
-            restaurants.results.map(v=>v.name+' from ₹'+v.price).join(' · '):'No matching restaurants found.'}
+            restaurants.results.map(v=>v.name+' from ₹'+v.price).join(' · '):noMatches(restaurants.noMatch)}
         restaurantId=restaurants.results[0]!.id
       }
       const menu=await call('get_menu',{...filters,restaurantId})
       state.menuId=restaurantId
       state.options=menu.results.map(v=>({id:v.id,name:v.name,spiceLevel:v.spiceLevel}))
       return {type:'menu',menu,message:menu.results.length?
-        menu.results.map(v=>v.name+' ₹'+v.price).join(' · '):'No matching dishes found.'}
+        menu.results.map(v=>v.name+' ₹'+v.price).join(' · '):noMatches(menu.noMatch)}
     }
     if(p.action==='track'||p.action==='cancel'){
       const explicit=/\border\s+([a-z0-9_-]{16,100})\b/i.exec(message)?.[1]

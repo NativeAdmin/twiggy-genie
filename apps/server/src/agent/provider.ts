@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { generateText, Output } from 'ai'
+import { APICallError, generateText, NoObjectGeneratedError, NoOutputGeneratedError, Output } from 'ai'
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 
 // Only a proposal. No placement, address, identity or free-form response field.
@@ -18,6 +18,20 @@ export type Plan=z.infer<typeof proposal>
 export type Context={message:string,history:string[],options:string[],cart:string[],hasOrder:boolean}
 export type Planner=(context:Context)=>Promise<{plan:Plan,inputTokens?:number,outputTokens?:number}>
 export const defaultModel='gemini-3.5-flash-lite'
+
+// Never log the exception itself. SDK errors can contain prompts and response bodies.
+export function plannerFailure(error:unknown){
+  if(error instanceof z.ZodError || NoObjectGeneratedError.isInstance(error) || NoOutputGeneratedError.isInstance(error))
+    return 'provider_invalid_output'
+  if(error instanceof Error && ['TimeoutError','AbortError'].includes(error.name))return 'provider_timeout'
+  if(APICallError.isInstance(error)){
+    if(error.statusCode===429)return 'provider_rate_limited'
+    if([401,403,404].includes(error.statusCode??0))return 'provider_configuration'
+    if(error.statusCode===400)return 'provider_request_rejected'
+  }
+  if(error instanceof Error && error.message==='provider_unavailable')return 'provider_configuration'
+  return 'provider_unavailable'
+}
 
 export function gemini(env:NodeJS.ProcessEnv):Planner {
   const apiKey=env.GEMINI_API_KEY?.trim()

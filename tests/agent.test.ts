@@ -37,7 +37,7 @@ beforeAll(async()=>{
     {...food,id:'D9001'},{...food,id:'D9002',allergens:['peanut']},
     {...food,id:'D9003',vegType:'nonveg',jainFriendly:false},
     {...food,id:'D9004',pricePaise:200001},{...food,id:'D9005',restaurantId:'R902'},
-    {...food,id:'D9006',allergens:['soy'],jainFriendly:false},
+    {...food,id:'D9006',spiceLevel:4,allergens:['soy'],jainFriendly:false},
   ]})
   baseline=await expectedCatalog()
   const config={MCP_HOSTS:['127.0.0.1'],CORS_ORIGINS:['https://app.example'],JSON_LIMIT_BYTES:8192}
@@ -68,12 +68,16 @@ async function issue() {
 // Only model proposals are scripted. Authentication, HTTP, SDK tools and SQL are real.
 const scripted:Planner=async({message,options,history})=>{
   if(message==='provider down')throw Error('private provider detail')
+  if(message==='slow provider')throw new DOMException('private timeout','TimeoutError')
   if(message==='rogue placement')return {plan:{action:'place_order'} as unknown as Plan}
   if(message==='rogue address')return {plan:{action:'add',addressId:'foreign'} as unknown as Plan}
   if(message==='Add the first one'&&(!history.length||!options.length))throw Error('context missing')
   const actions:Record<string,Plan['action']>={
     'Replace D9001 with D9006':'replace','Replace D9001 with D9002':'replace',
     'Find restaurants in Pune':'search','Recommend dinner':'recommend','Show the first menu':'menu',
+    'Something spicy, vegetarian, under ₹400.':'recommend','Not spicy':'recommend',
+    'Something spicy under ₹300, no peanuts.':'recommend',
+    'Recommend food delivered within 30 minutes.':'recommend',
     'Something less spicy':'recommend','Something':'clarify','Make it two':'set','Remove the second item':'remove','Show my cart':'cart',
     'No dairy':'cart','Keep it under 150':'cart','Checkout':'preview','Where is my order?':'track',
     'Cancel my order':'cancel','No soy':'cart','Clear my cart':'clear','Just browsing':'clear',
@@ -148,6 +152,32 @@ it('retains Jain and allergen restrictions',async()=>{
   expect((await say('Add D9006')).type).toBe('error')
   expect((await say('Show my cart')).cart.constraints.allergens).toContain('dairy')
 },30000)
+
+it('explains an unreachable ETA with effective limits carried into a new conversation',async()=>{
+  const {say,auth,post}=await session()
+  // Evaluation accounts start exactly at the centroid of the co-located fixture venues.
+  const addresses=await request(server).get('/api/addresses').set('Authorization',auth).expect(200)
+  await request(server).patch('/api/addresses/'+addresses.body[0].id).set('Authorization',auth)
+    .send({lat:18.2}).expect(200)
+  await say('Only Jain')
+  await say('Keep it under 150')
+  const {body:{id}}=await request(server).post('/api/genie/conversations').set('Authorization',auth).send({}).expect(201)
+  const {body:r}=await post('Recommend food delivered within 30 minutes.',randomUUID(),id).expect(200)
+  expect(r.restaurants.noMatch).toMatchObject({diet:'jain',allergens:['peanut'],budget:150,maxEta:30})
+  expect(r.restaurants.noMatch.fastestMinutes).toBeGreaterThan(30)
+  expect(r.message).toContain('delivery coordinates')
+  expect(r.message).toContain('Reset temporary limits')
+  expect(r.trace.at(-1)).toMatchObject({tool:'search_restaurants',status:'ok',matchedDishCount:0})
+},30000)
+
+it('distinguishes an empty diet and spice intersection from an ETA rejection',async()=>{
+  const {say}=await session()
+  await say('Only Jain')
+  const r=await say('Something spicy under ₹300, no peanuts.')
+  expect(r.restaurants.noMatch).toMatchObject({diet:'jain',spiceLevel:4,fastestMinutes:null})
+  expect(r.message).toContain('spice level 4')
+  expect(r.message).not.toContain('fastest')
+},30000)
 it('approvals before a preview never purchase',async()=>{
   const {say}=await session()
   await say('Add D9001')
@@ -220,6 +250,7 @@ it.each(['rogue placement','rogue address','provider down'])('fails safely for %
   expect(r.type).toBe('error')
   expect(r.trace).toEqual([])
   expect(JSON.stringify(r)).not.toContain('private provider detail')
+    expect(r.error).toBe(message==='provider down'?'provider_unavailable':'provider_invalid_output')
   expect((await say('yes')).receipt).toBeUndefined()
 },30000)
 it('denies unsolicited model edits and client-supplied roles',async()=>{
@@ -252,4 +283,43 @@ it('does not infer that spice zero means mild',async()=>{
   const {say}=await session()
   await say('Recommend dinner')
   expect((await say('Something less spicy')).type).toBe('clarification')
+},30000)
+
+it('admits and persists chat turns outside the default PostgreSQL search path',async()=>{
+  // This fixture has one connection. Match a normal session with a schema-aware adapter.
+  const {say,messages}=await session()
+  await db.$executeRawUnsafe('SET search_path TO public')
+  try{
+    const [scope]=await db.$queryRaw<Array<{visible:boolean}>>`SELECT to_regclass('"Conversation"') IS NOT NULL AS visible`
+    expect(scope?.visible).toBe(false)
+    const reply=await say('Recommend dinner')
+    expect(reply.menu.results.length).toBeGreaterThan(0)
+    expect(reply.trace.map((t:{tool:string})=>t.tool)).toEqual(['search_restaurants','get_menu'])
+    const response=await messages().expect(200)
+    expect(response.body.messages.map((m:{role:string})=>m.role)).toEqual(['USER','ASSISTANT'])
+  }finally{
+    await db.$executeRawUnsafe('SET search_path TO twiggy_test')
+  }
+},30000)
+
+it('reports a timeout without blaming quota or calling commerce',async()=>{
+  const {say}=await session()
+  const r=await say('slow provider')
+  expect(r.error).toBe('provider_timeout')
+  expect(r.trace).toEqual([])
+  expect(JSON.stringify(r)).not.toContain('private timeout')
+})
+
+it('retains the explicit budget, spice and peanut exclusion when the model omits them',async()=>{
+  const {say}=await session()
+  const r=await say('Something spicy under ₹300, no peanuts.')
+  expect(r.menu.results).toEqual([expect.objectContaining({id:'D9006',spiceLevel:4,vegType:'veg'})])
+  expect((await say('Show my cart')).cart.constraints).toMatchObject({budget:300,allergens:['peanut']})
+},30000)
+
+it('keeps a spicy request grounded when the planner omits the spice filter',async()=>{
+  const {say}=await session()
+  const result=await say('Something spicy, vegetarian, under ₹400.')
+  expect(result.menu.results).toEqual([expect.objectContaining({spiceLevel:4,vegType:'veg',id:'D9006'})])
+  expect((await say('Not spicy')).menu.results.some((v:{spiceLevel:number})=>v.spiceLevel===0)).toBe(true)
 },30000)

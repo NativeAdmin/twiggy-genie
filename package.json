@@ -14,12 +14,15 @@
     "db:seed": "node --env-file-if-exists=.env --import tsx scripts/db/manage.ts seed",
     "db:rehearse": "node --import tsx scripts/db/rehearse.ts",
     "dev": "npm run db:generate && node --watch --env-file-if-exists=.env --import tsx apps/server/src/main.ts",
-    "build": "npm run db:generate && tsc -p packages/shared && tsc -p apps/server",
+    "build": "npm run db:generate && tsc -p packages/shared && tsc -p apps/server && npm run build -w @twiggy/web",
     "start": "node --env-file-if-exists=.env apps/server/dist/main.js",
-    "lint": "oxlint --deny-warnings --ignore-pattern **/generated/** apps/server/src packages/shared/src tests scripts prisma.config.ts",
+    "lint": "oxlint --deny-warnings --ignore-pattern **/generated/** apps/server/src packages/shared/src tests scripts prisma.config.ts apps/web/src apps/web/e2e apps/web/playwright.config.ts",
     "data:validate": "tsx scripts/data/validate.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p apps/web --noEmit",
+    "web:dev": "npm run dev -w @twiggy/web",
+    "web:start": "npm run start -w @twiggy/web",
+    "test:web": "npm run e2e -w @twiggy/web"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.4.3",
