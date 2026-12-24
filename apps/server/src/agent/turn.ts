@@ -1,3 +1,4 @@
+import type { Memory } from './memory.js'
 import { z } from 'zod'
 import { connectCommerce } from '../mcp/client.js'
 import { inputs, type Arguments, type Name, type Result } from '../mcp/contracts.js'
@@ -12,7 +13,8 @@ export const stateSchema=z.object({
 })
 type State=z.infer<typeof stateSchema>
 type Turn={state:State,previous:string|undefined,message:string,history:string[],token:string,
-  planner:Planner,endpoint:URL,now:()=>Date}
+  planner:Planner,endpoint:URL,now:()=>Date,recall:()=>Promise<Memory>,
+  emit:((event:string,data:unknown)=>void)|undefined}
 type Trace={tool:Name,operation?:string,status:string,ms:number,matchedDishCount?:number,spiceLevel?:number}
 type Reply={type:string,message:string,cart?:Result<'view_cart'>,menu?:Result<'get_menu'>,
   restaurants?:Result<'search_restaurants'>,receipt?:Result<'track_order'>,error?:string,
@@ -34,7 +36,7 @@ function noMatches(info:Result<'search_restaurants'>['noMatch']){
     ' Temporary limits carry across chats. To change them, use Account → Reset temporary limits.'
 }
 
-export async function run({state,previous,message,history,token,planner,endpoint,now}:Turn){
+export async function run({state,previous,message,history,token,planner,endpoint,now,emit,recall}:Turn){
   const started=Date.now()
   let client:Awaited<ReturnType<typeof connectCommerce>>|undefined
   let secret:string|undefined
@@ -46,12 +48,14 @@ export async function run({state,previous,message,history,token,planner,endpoint
   let mutating=false
   async function call<N extends Name>(tool:N,args:Arguments<N>):Promise<Result<N>>{
     if(trace.length>=6 || !inputs[tool].safeParse(args).success)throw new Rejected('invalid_input')
-    client??=await connectCommerce(endpoint,token)
+    client??=await connectCommerce(endpoint,token,false)
     const start=Date.now()
     const event:Trace={tool,status:'failed',ms:0}
     if('operation' in args && typeof args.operation==='string')event.operation=args.operation
     trace.push(event)
+    emit?.('tool-start',{tool,operation:event.operation})
     mutating=['add_to_cart','preview_order','place_order','cancel_order'].includes(tool)
+    let data:Result<N>
     try{
       const reply=await client.call(tool,args)
       mutating=false
@@ -64,8 +68,15 @@ export async function run({state,previous,message,history,token,planner,endpoint
         event.matchedDishCount=reply.data.matchedDishCount
         if('spiceLevel' in args && args.spiceLevel!=null)event.spiceLevel=args.spiceLevel
       }
-      return reply.data
-    }finally{event.ms=Date.now()-start}
+      data=reply.data
+    }finally{
+      event.ms=Date.now()-start
+      emit?.(event.status==='ok'?'tool-completion':'tool-error',event)
+    }
+    if(tool==='add_to_cart'||tool==='view_cart')emit?.('cart',data)
+    if(tool==='search_restaurants' && 'total' in data)
+      emit?.('progress',{message:'Found '+data.total+' matching restaurants.'})
+    return data
   }
   function checkout(result:Result<'preview_order'>,stage:'preview'|'additional'):Reply{
     const {confirmationId,...preview}=result
@@ -106,6 +117,34 @@ export async function run({state,previous,message,history,token,planner,endpoint
       return clarify('No order was submitted. Would you like a fresh preview?')
     }
     if(/\b(?:reset|relax|ignore|override|disable|raise|increase|lift|remove)\b.*\b(?:budget|allerg\w*|restriction\w*|limit\w*|diet)\b/i.test(message))return reset()
+    const usual=/^(?:order|reorder|add) my usual(?: meal)?$/.test(s)
+    const similar=/^(?:recommend |suggest |find )?something like my last (?:order|meal)$/.test(s)
+    if(usual||similar){
+      const memory=await recall()
+      const last=memory.meals[0]?.items[0]
+      if(!last)return clarify(memory.enabled?'No delivered meals yet. What would you like to try?':
+        'Meal memory is off in Account. What would you like instead?')
+      if(similar){
+        const venues=await call('search_restaurants',{cuisine:last.cuisine,limit:6})
+        state.venues=venues.results.map(({id,name})=>({id,name}))
+        state.options=[]
+        delete state.menuId
+        return {type:'restaurants',restaurants:venues,message:venues.total?
+          'Here are options for the same cuisine as your last delivered meal.':noMatches(venues.noMatch)}
+      }
+      const top=memory.dishes[0]
+      if(!top||top.count<2||top.count===memory.dishes[1]?.count)
+        return clarify('There is no single regular dish yet. Which dish would you like?')
+      const item=memory.meals.flatMap(m=>m.items).find(i=>i.dishId===top.id)
+      if(!item)return clarify('Which dish should I reorder?')
+      const current=await call('view_cart',{})
+      if(current.items.length)return clarify('Your cart already has items. Would you like to review it first?')
+      const menu=await call('get_menu',{restaurantId:item.restaurantId,isOpen:true,limit:50})
+      if(!menu.results.some(d=>d.id===item.dishId))
+        return clarify('Your usual is unavailable under current limits. Would you like another suggestion?')
+      await call('add_to_cart',{dishId:item.dishId,quantity:item.quantity})
+      return fresh()
+    }
     let p:Plan
     let cart:Result<'view_cart'>|undefined
     try{

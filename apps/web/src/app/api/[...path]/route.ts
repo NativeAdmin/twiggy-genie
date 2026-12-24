@@ -11,6 +11,7 @@ const routes=[
   /^(PATCH|DELETE) cart\/items\/D\d{4}$/,
   /^POST genie\/chat$/, /^(GET|POST) genie\/conversations$/,
   /^GET genie\/conversations\/[\w-]+\/messages$/,
+  /^(GET|PATCH|DELETE) genie\/memory$/, /^GET orders\/[\w-]+\/events$/,
   /^GET orders$/, /^POST orders\/[\w-]+\/cancel$/,
 ]
 const error=(status:number,code:string)=>NextResponse.json({error:code},{status})
@@ -27,7 +28,11 @@ async function handler(req:Request,{params}:{params:Promise<{path:string[]}>}){
   try{
     const payload=method==='GET'?undefined:await req.text()
     if(payload && payload.length>32768)return error(413,'invalid_input')
-    const r=await upstream(path+(path==='orders'?'?limit=50':''),method,payload)
+    const streaming=path.endsWith('/events')||(path==='genie/chat'&&req.headers.get('accept')==='text/event-stream')
+    const r=await upstream(path+(path==='orders'?'?limit=50':''),method,payload,streaming?
+      {signal:req.signal,cursor:req.headers.get('last-event-id')}:undefined)
+    if(streaming&&r.ok&&r.headers.get('content-type')?.startsWith('text/event-stream'))
+      return new NextResponse(r.body,{headers:{'Content-Type':'text/event-stream','Cache-Control':'private, no-store, no-transform','X-Accel-Buffering':'no'}})
     const data=r.status===204?{}:await r.json()
     const login=path==='auth/login'||path==='auth/signup'
     result=NextResponse.json(login&&r.ok?{user:data.user}:data,{status:r.status===204?200:r.status})

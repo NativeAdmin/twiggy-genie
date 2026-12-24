@@ -1,3 +1,7 @@
+import { setTimeout as pause } from 'node:timers/promises'
+import { stream } from '../events.js'
+import { z } from 'zod'
+import { ApiError } from '../auth/identity.js'
 import { Router, type Request, type RequestHandler } from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { sessions, type Identity } from '../auth/identity.js'
@@ -49,6 +53,34 @@ export function commerceRoutes(ctx: Context, key: Uint8Array) {
     const {limit,offset} = schema.pagination.parse(req.query)
     return history(ctx,user,limit,offset)
   }))
+  api.get('/orders/:id/events',async(req,res)=>{
+    const id=schema.id.parse(req.params.id)
+    let cursor=z.coerce.number().int().nonnegative().parse(req.get('Last-Event-ID')??0)
+    const user=await auth.resolve(req.headers.authorization)
+    if(!await ctx.db.order.findFirst({where:{id,userId:user.id},select:{id:true}}))
+      throw new ApiError(404,'order_not_found')
+    const closed=new AbortController()
+    res.once('close',()=>closed.abort())
+    const send=stream(res)
+    const until=Date.now()+40000
+    while(!res.destroyed && Date.now()<until){
+      const events=await ctx.db.orderStatusEvent.findMany({
+        where:{orderId:id,order:{userId:user.id,user:{sessionRevision:user.sessionRevision}}},orderBy:{sequence:'asc'},
+        select:{sequence:true,status:true,createdAt:true},
+      })
+      // Check expiry and revocation before releasing a new batch on an open socket.
+      if(events.some(e=>e.sequence>cursor))await auth.resolve(req.headers.authorization)
+      for(const e of events)if(e.sequence>cursor){
+        cursor=e.sequence
+        send('status',{sequence:cursor,status:e.status,at:e.createdAt},cursor)
+      }
+      if(['DELIVERED','CANCELLED'].includes(events.at(-1)?.status??''))break
+      if(!events.length || cursor>events.at(-1)!.sequence)break
+      if(!res.destroyed)res.write(': connected\n\n')
+      await pause(2500,undefined,{signal:closed.signal}).catch(()=>{})
+    }
+    res.end()
+  })
   api.get('/orders/:id', route((user,req) => trackOrder(ctx,user,schema.id.parse(req.params.id))))
   api.post('/orders/:id/cancel', route((user,req) => {
     schema.empty.parse(req.body ?? {})

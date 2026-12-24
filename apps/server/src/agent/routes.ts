@@ -1,3 +1,5 @@
+import { stream } from '../events.js'
+import { memory, changeMemory } from './memory.js'
 import { Router } from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { z } from 'zod'
@@ -27,6 +29,17 @@ export function agentRoutes(db:PrismaClient,key:Uint8Array,now:()=>Date,planner:
   })
   router.use(rateLimit({windowMs:60000,limit:24,keyGenerator:(_req,res)=>String(res.locals.uid),
     handler:(_req,_res,next)=>next(new ApiError(429,'rate_limited'))}))
+  router.get('/memory',async(_req,res)=>{const info=await memory(db,String(res.locals.uid))
+    res.json({...info,meals:info.meals.slice(0,5)})})
+  router.patch('/memory',async(req,res)=>{
+    const {enabled}=z.strictObject({enabled:z.boolean()}).parse(req.body)
+    await changeMemory(db,String(res.locals.uid),enabled,now())
+    res.json({enabled})
+  })
+  router.delete('/memory',async(_req,res)=>{
+    await changeMemory(db,String(res.locals.uid),false,now())
+    res.status(204).end()
+  })
   const select={id:true,createdAt:true,updatedAt:true}
   router.post('/conversations',async(req,res)=>{
     z.strictObject({}).parse(req.body??{})
@@ -76,6 +89,7 @@ export function agentRoutes(db:PrismaClient,key:Uint8Array,now:()=>Date,planner:
       return {sequence,state,sealed:row.pendingConfirmationId}
     })
     const {sequence,state,sealed}=admission
+    const emit=req.get('Accept')==='text/event-stream'?stream(res):undefined
     const wrapping=createHash('sha256').update(key).update(digest('genie-v1',userId,cid)).digest()
     const previous=sealed ? await compactDecrypt(sealed,wrapping).then(r=>Buffer.from(r.plaintext).toString())
       .catch(()=>undefined) : undefined
@@ -84,7 +98,7 @@ export function agentRoutes(db:PrismaClient,key:Uint8Array,now:()=>Date,planner:
     const port=req.socket.localPort
     const endpoint=new URL('http://127.0.0.1:'+port+'/mcp')
     const result=await run({message,state,previous,history:recent.reverse().map(r=>r.content.slice(0,300)),
-      endpoint,token:req.headers.authorization!.slice(7),planner,now})
+      endpoint,token:req.headers.authorization!.slice(7),planner,now,recall:()=>memory(db,userId),emit})
     const capability=result.secret ? await new CompactEncrypt(Buffer.from(result.secret))
       .setProtectedHeader({alg:'dir',enc:'A256GCM'}).encrypt(wrapping) : null
     await db.$transaction(async tx=>{
@@ -93,7 +107,12 @@ export function agentRoutes(db:PrismaClient,key:Uint8Array,now:()=>Date,planner:
       if(!saved.count)throw new ApiError(409,'turn_superseded')
       await tx.message.create({data:{conversationId:cid,role:'ASSISTANT',content:result.reply.message,sequence:sequence+1}})
     })
-    res.json({conversationId:cid,requestId,...result.reply})
+    const final={conversationId:cid,requestId,...result.reply}
+    if(emit){
+      if(final.preview)emit('preview',final.preview)
+      emit('final',final)
+      res.end()
+    }else res.json(final)
   })
   return router
 }

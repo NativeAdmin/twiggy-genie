@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
-const artifacts=resolve('../../artifacts/phase8')
+const artifacts=resolve('../../artifacts/phase9')
 const button=(page:Page,name:string|RegExp)=>page.getByRole('button',{name,exact:typeof name==='string'})
 async function shot(page:Page,file:string){
   await mkdir(artifacts,{recursive:true})
@@ -37,7 +37,12 @@ async function chat(page:Page,message:string){
   await input.press('Enter')
   const r=await response
   expect(r.ok()).toBeTruthy()
-  const result=await r.json()
+  expect(r.headers()['content-type']).toContain('text/event-stream')
+  const frames=(await r.text()).split('\n\n').filter(Boolean)
+  expect(frames.at(-1)).toContain('event: final')
+  expect(frames.join('')).not.toMatch(/confirmationId|Bearer |pendingConfirmationId/)
+  const result=JSON.parse(frames.at(-1)!.split('data: ')[1]!)
+  expect(frames.filter(x=>x.startsWith('event: tool-start'))).toHaveLength(result.trace.length)
   expect(JSON.stringify(result)).not.toMatch(/confirmationId|Bearer |pendingConfirmationId/)
   await expect(input).toBeEnabled()
   return result
@@ -98,6 +103,8 @@ test('discovery, real menu, mixed cart rejection, ordinary checkout and cancella
   page.once('dialog',d=>d.accept())
   await button(page,'Cancel order').click()
   await expect(page.getByRole('dialog').locator('.receipt h3')).toHaveText('CANCELLED')
+  await button(page,'Close').click()
+  await expect(page.locator('main .receipt h3')).toHaveText('CANCELLED')
 })
 test('two separate approvals and no automatic high-value purchase',async({page})=>{
   await signup(page)
@@ -149,4 +156,23 @@ test('rejects a stale tab approval after a newer preview',async({page})=>{
   await button(page,/Confirm order/).click()
   await expect(page.locator('.notice')).toContainText('preview changed')
   expect(await orders(page)).toHaveLength(0)
+})
+
+test('coordinate warning, streaming constraints and private memory control',async({page})=>{
+  await signup(page)
+  await button(page,'Account settings').click()
+  await button(page,'Edit Home').click()
+  await page.locator('input[name=lat]').fill('0')
+  await expect(page.getByText(/Coordinates look far/)).toBeVisible()
+  await button(page,'Use approximate city center').click()
+  await expect(page.getByText(/Coordinates look far/)).toHaveCount(0)
+  await page.getByText('Meal memory',{exact:true}).click()
+  await button(page,'Reset and turn off memory').click()
+  await expect(page.getByText('Memory off')).toBeVisible()
+  await button(page,'Close').click()
+  await chat(page,'Vegetarian under ₹300, no soy, within 30 minutes')
+  const limits=page.locator('.basket .warning').first()
+  for(const v of ['veg','No soy','300','30 min'])await expect(limits).toContainText(v)
+  await button(page,'Review or reset limits').click()
+  await expect(page.getByLabel('Account password')).toBeVisible()
 })

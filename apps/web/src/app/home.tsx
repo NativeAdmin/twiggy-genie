@@ -5,6 +5,7 @@ import {ArrowUp,ArrowUpRight,ChevronDown,Flame,History,Leaf,LoaderCircle,MapPin,
 import {Brand,Bowl,Mark} from './brand'
 import {api,Problem,explain,when,type Profile,type Address,type Thread,type Turn,type Order,type Cart,type Menu} from './api'
 import {Settings,type Save} from './settings'
+import {chat} from './streams'
 import {Basket,Message,Receipt} from './cards'
 
 const ideas=[
@@ -24,6 +25,7 @@ export default function Home(){
   const [error,warn]=useState(''),[draft,write]=useState(''),[pending,review]=useState(false)
   const [threads,list]=useState<Thread[]>([]),[cid,select]=useState(''),[turns,display]=useState<Turn[]>([])
   const [orders,track]=useState<Order[]>([]),[thinking,think]=useState(false)
+  const [progress,report]=useState(''),[limits,focusLimits]=useState(false)
   const lock=useRef(false), input=useRef<HTMLTextAreaElement>(null),bottom=useRef<HTMLDivElement>(null)
   const history=async()=>list((await api<{conversations:Thread[]}>('genie/conversations')).conversations)
   const refresh=async()=>track((await api<{results:Order[]}>('orders')).results)
@@ -36,8 +38,8 @@ export default function Home(){
       try{set(await snapshot());await refresh()}catch{set(undefined)}
     }).finally(()=>{lock.current=false;wait(false);think(false)})
   }
-  useEffect(()=>{run(async()=>{set(await snapshot());await history()})},[])
-  useEffect(()=>{bottom.current?.scrollIntoView({block:'end'})},[turns,thinking])
+  useEffect(()=>{run(async()=>{const [initial]=await Promise.all([snapshot(),history()]);set(initial)})},[])
+  useEffect(()=>{bottom.current?.scrollIntoView({block:'end'})},[turns,thinking,progress])
   if(!data)return <main className="loading"><Brand/>{error?<><p role="alert">{error}</p><button className="secondary" onClick={()=>location.reload()}>Reconnect</button></>:<LoaderCircle className="animate-spin"/>}</main>
   const {profile,cart,addresses}=data
   const setup=!profile.city||!profile.diet||!addresses.length
@@ -68,16 +70,17 @@ export default function Home(){
     if(!pending&&approval&&/^place /i.test(message))return send('Checkout')
     if(!pending&&approval){warn('Review your current cart before confirming.');return}
     run(async()=>{
-      show(null);think(true);review(false);write('')
+      report('');show(null);think(true);review(false);write('')
       display(prev=>[...prev,{role:'USER',message}])
-      const turn=await api<Turn>('genie/chat','POST',{conversationId:cid||undefined,message,requestId:crypto.randomUUID(),...(approval&&pending?{previewRequestId:turns.at(-1)?.requestId}:{})})
+      const turn=await chat({conversationId:cid||undefined,message,requestId:crypto.randomUUID(),...(approval&&pending?{previewRequestId:turns.at(-1)?.requestId}:{})},report,
+        next=>set(prev=>prev?{...prev,cart:{...next,address:prev.cart.address}}:prev))
+      think(false)
       select(turn.conversationId!)
       display(prev=>[...prev,turn])
       if(turn.error)warn(turn.error.startsWith('provider_')?turn.message:explain(new Problem(turn.error)))
-      const fresh=await snapshot()
-      set(fresh)
-      review(!!turn.preview&&turn.preview.version===fresh.cart.version)
-      await history()
+      const [fresh]=await Promise.all([api<Cart>('cart'),history()])
+      set(prev=>prev?{...prev,cart:fresh}:prev)
+      review(!!turn.preview&&turn.preview.version===fresh.version)
       if(turn.error==='outcome_unknown')await refresh()
     })
   }
@@ -95,7 +98,7 @@ export default function Home(){
       <p>Your conversations will appear here.</p>}</div>
     <button onClick={()=>show('Account')}><Settings2/>Preferences</button>
   </nav>
-  const basket=<Basket cart={cart} mutate={mutate} checkout={()=>send('Checkout')}/>
+  const basket=<Basket settings={()=>{focusLimits(true);show("Account")}} cart={cart} mutate={mutate} checkout={()=>send('Checkout')}/>
   const alert=error&&<div className="notice" role="alert">{error}<button aria-label="Dismiss" onClick={()=>warn('')}><X/></button></div>
   return <div className="shell">
     <header>
@@ -120,7 +123,7 @@ export default function Home(){
               {t.role!=='USER'&&<Mark/>}
               <Message turn={t} active={pending&&i===turns.length-1} send={send} mutate={mutate} openMenu={openMenu}/>
             </div>)}
-            {thinking&&<p className="flex gap-2 items-center"><LoaderCircle className="animate-spin"/> Genie is working…</p>}
+            {thinking&&<p className="flex gap-2 items-center"><LoaderCircle className="animate-spin"/> {progress||"Genie is working…"}</p>}
             <div ref={bottom}/>
           </div>}
         </div>
@@ -138,7 +141,7 @@ export default function Home(){
       </main>
       <aside className="cartPanel">{basket}</aside>
     </fieldset>
-    <Dialog.Root open={!!modal} onOpenChange={open=>{if(!open&&!setup&&!busy)show(null)}}>
+    <Dialog.Root open={!!modal} onOpenChange={open=>{if(!open&&!setup&&!busy){focusLimits(false);show(null)}}}>
       <Dialog.Portal>
         <Dialog.Overlay className="overlay"/>
         <Dialog.Content className="drawer" aria-describedby={undefined}>
@@ -146,7 +149,7 @@ export default function Home(){
             {!setup&&<Dialog.Close aria-label="Close"><X/></Dialog.Close>}</div>
           {alert}
           <fieldset disabled={busy}>
-            {modal==='Account'&&<Settings profile={profile} addresses={addresses} cart={cart} save={save} logout={logout}/>}
+            {modal==='Account'&&<Settings openLimits={limits} profile={profile} addresses={addresses} cart={cart} save={save} logout={logout}/>}
             {modal==='Your cart'&&basket}
             {modal==='Chats'&&navigation}
             {modal==='Orders'&&<div className="stack">

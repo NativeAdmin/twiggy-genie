@@ -5,7 +5,7 @@ import { inputs, outputs, rejection, type Name, type Arguments, type Result, typ
 type Reply<N extends Name> = {ok:true, data:Result<N>} | {ok:false, data:Failure}
 
 // Endpoint and credential come from trusted server configuration/session state only.
-export async function connectCommerce(endpoint:URL, token:string) {
+export async function connectCommerce(endpoint:URL, token:string, discover=true) {
   if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
     (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' &&
       ['127.0.0.1','localhost','[::1]'].includes(endpoint.hostname)))) throw new Error('invalid_mcp_endpoint')
@@ -18,7 +18,9 @@ export async function connectCommerce(endpoint:URL, token:string) {
   })
   try {
     await client.connect(transport)
-    const {tools} = await client.listTools()
+    // Genie already shares the server contracts and validates every input and output below.
+    // External callers still discover the advertised tools by default.
+    const tools = discover ? (await client.listTools()).tools : []
     async function call<N extends Name>(name:N,args:Arguments<N>):Promise<Reply<N>> {
       if (!Object.hasOwn(inputs,name) || !inputs[name].safeParse(args).success)
         return {ok:false,data:{error:'invalid_input'}}

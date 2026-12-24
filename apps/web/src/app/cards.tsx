@@ -1,3 +1,4 @@
+import {watch} from './streams'
 import {useEffect,useState} from 'react'
 import {ShoppingBag,Minus,Plus,ArrowRight,Clock,ShieldCheck,Star,Utensils,Store,Check,ChevronDown,Activity,Trash2,MapPin} from 'lucide-react'
 import {money,when,type Cart,type Order,type Turn,type Item} from './api'
@@ -19,13 +20,13 @@ export function Totals({cart}:{cart:Cart}){
     {cart.warnings.map(w=><p className="warning" key={w.code}>Above your usual {money(w.preference)} budget.</p>)}
     {cart.violations.map(v=><p className="warning" key={v}>{v.replaceAll('_',' ')}</p>)}</>
 }
-export function Basket({cart,mutate,checkout}:{cart:Cart,mutate:Mutate,checkout:()=>void}){
+export function Basket({cart,mutate,checkout,settings}:{settings:()=>void,cart:Cart,mutate:Mutate,checkout:()=>void}){
   const c=cart.constraints
   const rules=[c.diet,...c.allergens.map(v=>'No '+v.replace('_',' ')),c.budget&&money(c.budget)+' limit',c.maxEta&&c.maxEta+' min max'].filter(Boolean)
   return <section className="basket stack" aria-label="Shopping cart">
     <div className="between"><h3><ShoppingBag/>Your cart <span className="count">{cart.items.reduce((a,i)=>a+i.quantity,0)}</span></h3>
     {!!cart.items.length&&<button className="link" onClick={()=>{if(confirm('Clear every item?'))mutate('cart','DELETE')}}>Clear</button>}</div>
-    {rules.length>0&&<p className="warning">Active limits · {rules.join(' · ')}</p>}
+    {rules.length>0&&<p className="warning">Temporary limits · {rules.join(' · ')}<br/><button className="link" onClick={settings}>Review or reset limits</button></p>}
     {cart.items.length?<><b>{cart.restaurant?.name}</b><Lines items={cart.items} mutate={mutate}/>
       <Totals cart={cart}/>{cart.eligible&&<small className="safe"><ShieldCheck/> Passes current catalog checks</small>}
       <button className="primary" disabled={!cart.eligible||!cart.address} onClick={checkout}>Review order <ArrowRight/></button>
@@ -34,13 +35,24 @@ export function Basket({cart,mutate,checkout}:{cart:Cart,mutate:Mutate,checkout:
   </section>
 }
 export function Receipt({order,cancel}:{order:Order,cancel?:(id:string)=>void}){
-  return <article className="card stack receipt">
-    <div className="between"><h3>{order.status.replaceAll('_',' ')}</h3><b>{money(order.total)}</b></div>
+  const [updates,append]=useState<Order['events']>([])
+  const [offline,warn]=useState(false)
+  const id=order.id??order.orderId
+  const cursor=order.events.at(-1)?.sequence??0
+  useEffect(()=>{
+    if(!id||['CANCELLED','DELIVERED'].includes(order.status))return
+    return watch(id,cursor,e=>append(prev=>prev.some(v=>v.sequence===e.sequence)?prev:[...prev,e]),()=>warn(true))
+  },[id,cursor,order.status])
+  const events=[...order.events,...updates.filter(e=>e.sequence>cursor)]
+  const status=events.at(-1)?.status??order.status
+  return <article className="card stack receipt" aria-live="polite">
+    {offline&&<small>Live updates interrupted. Refresh My orders.</small>}
+    <div className="between"><h3>{status.replaceAll('_',' ')}</h3><b>{money(order.total)}</b></div>
     <small>Order #{order.id??order.orderId}</small>
     <Lines items={order.items}/>
     <p>Simulated delivery · Original estimate {order.etaMinutes} min</p>
-    <ol>{order.events.map(event=><li key={event.sequence} className="between"><span><Check/>{event.status.replaceAll('_',' ')}</span>{when(event.at)}</li>)}</ol>
-    {cancel&&order.id&&['PLACED','ACCEPTED'].includes(order.status)&&<button className="secondary" onClick={()=>{if(confirm('Cancel this order?'))cancel(order.id!)}}>Cancel order</button>}
+    <ol>{events.map(event=><li key={event.sequence} className="between"><span><Check/>{event.status.replaceAll('_',' ')}</span>{when(event.at)}</li>)}</ol>
+    {cancel&&order.id&&['PLACED','ACCEPTED'].includes(status)&&<button className="secondary" onClick={()=>{if(confirm('Cancel this order?'))cancel(order.id!)}}>Cancel order</button>}
   </article>
 }
 function Approval({turn,active,send}:{turn:Turn,active:boolean,send:(s:string)=>void}){
@@ -87,6 +99,6 @@ export function Message({turn,active,send,mutate,openMenu}:{turn:Turn,active:boo
     {turn.receipt&&<Receipt order={turn.receipt}/>}
     {turn.cart&&!turn.receipt&&<div className="card stack"><Lines items={turn.cart.items}/><Totals cart={turn.cart}/></div>}
     {!!turn.trace?.length&&<details className="trace"><summary><Activity/>{turn.trace.length} tool {turn.trace.length===1?'call':'calls'}<ChevronDown/></summary>
-      {turn.trace.map((e,i)=><div className="between" key={i}><span>{e.tool.replaceAll('_',' ')} {e.operation}</span><span>{e.status} · {e.ms} ms</span></div>)}</details>}
+      {turn.trace.map((e,i)=><div className="between" key={i}><span>{e.tool.replaceAll('_',' ')} {e.operation}</span><span>{e.matchedDishCount!=null?e.matchedDishCount+" matches · ":""}{e.status} · {e.ms} ms</span></div>)}</details>}
   </article>
 }

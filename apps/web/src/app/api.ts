@@ -49,6 +49,6 @@ export type Thread={id:string,updatedAt:string}
 export type Turn={requestId?:string,conversationId?:string,type?:string,role?:string,message:string,error?:string,
   preview?:Cart&{expiresAt:string},pendingStage?:string,receipt?:Order,cart?:Cart,
   menu?:Menu,restaurants?:{results:(Entry&{cuisine:string})[]},
-  trace?:{tool:string,operation?:string,status:string,ms:number}[]}
+  trace?:{matchedDishCount?:number,tool:string,operation?:string,status:string,ms:number}[]}
 export const money=(n:number)=>'₹'+n.toLocaleString('en-IN',{maximumFractionDigits:2})
 export const when=(s:string)=>new Date(s).toLocaleString('en-IN',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})

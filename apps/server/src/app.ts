@@ -52,6 +52,7 @@ export function createApp(config: Pick<Settings, 'CORS_ORIGINS' | 'JSON_LIMIT_BY
     res.status(404).json({ error: 'not_found', requestId: res.locals.requestId })
   })
   const errors: ErrorRequestHandler = (err, _req, res, _next) => {
+    if(res.headersSent){res.end();return}
     if (err instanceof ApiError) {
       if (err.status === 401) res.set('WWW-Authenticate', 'Bearer')
       res.status(err.status).json({ error: err.code, details: err.details, requestId: res.locals.requestId })

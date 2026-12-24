@@ -101,7 +101,7 @@ flowchart LR
   Services --> DB[(Neon PostgreSQL)]
   Worker[Lifecycle worker] --> DB
   DB --> Events[Owned event replay]
-  Events -.->|Future authenticated SSE| Browser
+  Events -->|Authenticated SSE through gateway| Browser
 ```
 
 One Node.js server hosts Express, MCP, agent and a restartable worker. Genie connects over HTTP to the same deployed MCP URL as evaluators. Keep the MCP client server-side. Enforce import boundaries with static checks and test an unavailable MCP endpoint to prove there is no direct commerce fallback.
@@ -145,13 +145,13 @@ erDiagram
 - OrderConfirmation stores token digest, owner, cart and policy revisions, destination snapshot, canonical sorted lines with quantities and unit prices, total, expiry, channel and consent evidence. Unique order per confirmation. OrderItem preserves name and price snapshots. Order stores status and next due time. Events have unique order/sequence and transition timestamps.
 - Conversation stores active constraints and a pending preview reference. Message stores role, sequence and content. Persist only consented preference keys with user controls. Separate editable preferences from binding dietary restrictions. Scope all relations by authenticated owner, including joins and subscriptions.
 
-The commerce services enforce single-restaurant carts, ownership, cart revisions, dietary checks, expiration, atomic checkout and ordered events. Later phases must map conversation turns to checkout constraints and bind verified user consent across channels.
+The commerce services enforce single-restaurant carts, ownership, cart revisions, dietary checks, expiration, atomic checkout and ordered events. Genie applies checkout constraints through MCP and binds approval to the pending conversation turn.
 
 ## API and authentication boundaries
 
 Proposed REST groups under `/api` cover signup/login/logout, profile and addresses, preferences, restaurants and menus, dishes, cart and lines, order preview, orders/history/detail/cancel, conversations and chat, and order event streams. Mutations use POST, PATCH or DELETE. Reads use GET. Validate payloads and outputs centrally. Map failures to stable errors with request IDs, including validation, unauthorized, unavailable resource, stale state and rate limit errors. Hide stack traces and foreign object existence.
 
-Use bcrypt with measured work factor and explicit password length handling. Verify JWT signature, approved algorithm, issuer, audience, expiry and active session revision. Browser sessions use the server-side gateway described above. Authenticated event streaming is planned. Reauthenticate on expiry. Restrict CORS to approved web origins, validate MCP Origin when present, require TLS in production and rate-limit login, token issuance and expensive model calls. Keep browser, delegated Genie and evaluator token audiences/scopes distinct. Do not let browser credentials or evaluator tokens bypass the Genie consent gate for an existing preview.
+Use bcrypt with measured work factor and explicit password length handling. Verify JWT signature, approved algorithm, issuer, audience, expiry and active session revision. Browser sessions use the server-side gateway described above. Event subscriptions authenticate through the same session resolver. Reauthenticate on expiry. Restrict CORS to approved web origins, validate MCP Origin when present, require TLS in production and rate-limit login, token issuance and expensive model calls. Keep browser, delegated Genie and evaluator token audiences/scopes distinct. Do not let browser credentials or evaluator tokens bypass the Genie consent gate for an existing preview.
 
 The evaluation token endpoint validates diet, allergens, city and optional budget, creates a new isolated principal on every successful request and returns a bearer token. Omission means no supplied budget. Limit abuse and expire test accounts under a documented retention policy. HTTP 200 returns a single token field. Never grant access to another user's data or model billing via this route.
 
@@ -159,7 +159,7 @@ The evaluation token endpoint validates diet, allergens, city and optional budge
 
 The browser sends same-origin requests to the Next.js gateway. The gateway checks the exact Origin and a custom header plus JSON content type on writes. Only explicitly allowed method and path pairs are forwarded to the fixed Express origin. Client authorization headers and arbitrary target URLs are ignored. Upstream redirects are disabled. Authentication responses set a one-hour HttpOnly SameSite=Lax cookie with Path=/ and no Domain. HTTPS uses Secure and the __Host- prefix. Plain HTTP is limited to loopback development. Logout clears the cookie and asks Express to revoke the session. Express verifies each protected request. Responses are private and uncached.
 
-The gateway has no direct order placement, preview or evaluation-token route. The review button sends a chat turn. Confirmation controls send exactly one authenticated turn per user gesture with a fresh request UUID and the displayed preview's request UUID. Under the conversation row lock the backend checks this optional reference against the latest user message before accepting a pending stage. The server alone handles the capability. Mutations wait for authoritative data. A failed request suspends approval controls and refreshes account, cart and order data. Interrupted writes are never automatically repeated. Manual order refresh reconciles persisted events. The web client renders text nodes and completed tool traces only.
+The gateway has no direct order placement, preview or evaluation-token route. The review button sends a chat turn. Confirmation controls send exactly one authenticated turn per user gesture with a fresh request UUID and the displayed preview's request UUID. Under the conversation row lock the backend checks this optional reference against the latest user message before accepting a pending stage. The server alone handles the capability. Mutations wait for authoritative data. A failed request suspends approval controls and refreshes account, cart and order data. Interrupted writes are never automatically repeated. Manual order refresh reconciles persisted events. The web client renders escaped text, active tool progress and completed traces.
 
 ### Conversation turn boundary
 
@@ -169,7 +169,7 @@ The planner receives the current request, six bounded prior user excerpts and se
 
 The existing Conversation JSON stores bounded selections, last order reference, pending stage, version, expiry and lease. The capability field stores compact authenticated ciphertext with a key derived from the signing secret and the owner/conversation pair. Admission removes the stored capability before any external call. Only an exact subsequent approval can submit it. The additional stage has distinct wording. Invalid or expired previews require another review. The MCP service rechecks all bindings. Neither traces nor message history store the capability.
 
-At most one provider generation per turn (18 seconds, no retries, 1,024 output tokens), six MCP calls and 24 requests per minute per user per process. MCP fetches have a 12-second timeout. The trace and typed result boundary can later emit streaming events. Current limits are local to one server. Chat transcripts contain personal data and require a deployment retention policy. Gemini receives user input and limited context. Do not put secrets in chat.
+At most one provider generation per turn (18 seconds, no retries, 1,024 output tokens), six MCP calls and 24 requests per minute per user per process. MCP fetches have a 12-second timeout. The typed result boundary emits redacted progress events. Current limits are local to one server. Chat transcripts contain personal data and require a deployment retention policy. Gemini receives user input and limited context. Do not put secrets in chat.
 
 ### MCP and agent flow
 
@@ -249,7 +249,15 @@ This verifies stages and possession of server-issued material. It cannot prove a
 
 The implemented demo clock advances one step every 15 seconds by default, reaching delivery after 60 seconds. Set ORDER_STEP_SECONDS to change this interval. The displayed estimated duration in minutes is independent of simulated progress.
 
-Serve authenticated SSE from Railway. Authorize the order before replaying events after the client's last sequence, then poll persisted rows for new events. Send heartbeats, stop at expiry or disconnect and deduplicate by sequence on reconnect. Test proxy buffering, idle timeouts and reconnects.
+The order stream verifies ownership before sending headers. It polls the bounded persisted event history every 2.5 seconds per subscription, checks session revision and revalidates authentication before releasing new records. Sequence numbers are per-order event IDs. After a disconnect the browser reopens from the last applied sequence and discards duplicates. A terminal record ends tracking. Heartbeats and a 40-second connection window accommodate the gateway timeout. Requests share the existing lifecycle worker. Test proxy buffering, idle timeouts and concurrent subscriber load before hosting.
+
+### Chat execution and memory
+
+JSON and streaming fetch share one handler and transaction admission. A turn keeps its user-scoped request ID and lease even when the browser disconnects. The accepted turn can finish and persist, so the browser reconciles authoritative state without retrying the write. Tool events are generated at the MCP call boundary. Only allowlisted summaries, typed cart data, sanitized previews and the final public reply cross the gateway. The pending challenge stays encrypted on the server. A preview event cannot authorize checkout. The second high-value challenge ends its turn too.
+
+The application emits grounded progress while the structured Gemini plan executes. No token timing is simulated. Initial history and session reads overlap. After each chat the client fetches the current cart and conversation list concurrently instead of reloading profile and address data. This preserves the version check before enabling approval. The built-in client still initializes an authenticated MCP connection per commerce turn and validates both directions using the shared schemas. It skips the redundant tools/list request. SDK discovery remains the default for other callers. Internal clients share a loopback rate limit, so size and test capacity before deployment.
+
+Meal memory uses the existing per-owner UserPreference key `meal-history` for an enable flag and cutoff. It derives aggregates on demand from delivered orders placed after the cutoff. Count dishes once per order and venues and cuisines once per basket. Use saved names and current catalog cuisine. Exclude pending and cancelled orders. Reset disables inference and changes the cutoff without modifying order history. A tie or insufficient evidence triggers clarification. The two explicit memory commands use server-side matching. They pass current catalog choices through authenticated MCP and never expose raw history to the model. The usual flow reads the cart and filtered menu, adds the dish and requests a fresh preview. Each MCP mutation retains its own transaction boundary. If preview fails, review the cart before continuing.
 
 ## Data, evaluation and deployment
 
