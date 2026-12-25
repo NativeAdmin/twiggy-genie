@@ -169,6 +169,8 @@ export async function run({state,previous,message,history,token,planner,endpoint
       }[code])}
     if(/^(make|set|change|update)\b/.test(s)&&amount(s)!=null&&!/\b(?:diet|limit|budget|address|spicy|allerg\w*)\b/.test(s))p.action='set'
     if(p.action==='relax')return reset()
+    if(!history.length && /^(?:i (?:want|need) )?(?:something|anything|whatever)(?: (?:good|great|nice|tasty|delicious|special))?$/.test(s))
+      return clarify('Which cuisine or flavour would you like?')
     const constraints=limits(message,p)
     if(Object.keys(constraints).length)
       cart=await call('add_to_cart',{operation:'constrain',constraints})
@@ -181,8 +183,14 @@ export async function run({state,previous,message,history,token,planner,endpoint
         return clarify('Which spice level would you prefer?')
       // The catalog supports exact spice levels. Default only an unqualified request.
       const spicy=/\bspicy\b/.test(s)&&!/\b(?:not|no|non|avoid|without|less|mildly|slightly|little|lightly|too|isn't|isn’t)\b[^,.]*\bspicy\b/.test(s)
-      const level=/less spicy/i.test(s)&&previousLevel?previousLevel-1:(spiceLevel??(spicy?4:undefined))
-      const filters={city,cuisine,dish,minRating,spiceLevel:level,sort,limit:6}
+      const explicitLevel=/\b(?:spice(?: level)?|level)\s*(?:of |: *)?([0-5])\b/.exec(s)
+      const level=/less spicy/i.test(s)&&previousLevel?previousLevel-1:
+        explicitLevel?Number(explicitLevel[1]):spicy?Math.max(4,spiceLevel??4):spiceLevel
+      // Meal occasions are not catalog dish names. Keep every concrete food term.
+      const occasion=/^(?:(?:light|quick|simple|healthy|vegetarian|veg|jain|spicy|a|some) )*(?:breakfast|brunch|lunch|dinner|meal|food)$/i
+      const generic=(term?:string)=>term&&(/^(?:light|quick|simple|vegetarian|veg|jain)$/i.test(term)||occasion.test(term))
+        ?undefined:term
+      const filters={city,cuisine:generic(cuisine),dish:generic(dish),minRating,spiceLevel:level,sort,limit:6}
       const n=position(s)??p.index
       let restaurantId=message.match(/\bR\d{3}\b/i)?.[0].toUpperCase()
       if(p.action==='menu'&&!restaurantId){
@@ -191,7 +199,13 @@ export async function run({state,previous,message,history,token,planner,endpoint
         if(!restaurantId&&!name)return clarify('Which restaurant menu would you like?')
       }
       if(!restaurantId){
-        const restaurants=await call('search_restaurants',{...filters,name})
+        let restaurants=await call('search_restaurants',{...filters,name})
+        // The same term can be a catalog category rather than a literal dish.
+        if(!restaurants.total && filters.dish && !cuisine && !name && s.includes(filters.dish.toLowerCase())){
+          filters.cuisine=filters.dish
+          filters.dish=undefined
+          restaurants=await call('search_restaurants',filters)
+        }
         state.venues=restaurants.results.map(v=>({id:v.id,name:v.name}))
         state.options=[]
         delete state.menuId

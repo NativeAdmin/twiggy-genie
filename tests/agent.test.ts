@@ -74,6 +74,9 @@ async function issue() {
 
 // Only model proposals are scripted. Authentication, HTTP, SDK tools and SQL are real.
 const scripted:Planner=async({message,options,history})=>{
+  if(message==='Anything tasty')return {plan:{action:'recommend'}}
+  if(message==='Suggest spicy food')return {plan:{action:'recommend',spiceLevel:3}}
+  if(message.startsWith('Browse '))return {plan:{action:'recommend',dish:message.slice(7).split(' under')[0]!}}
   if(message==='provider down')throw Error('private provider detail')
   if(message==='slow provider')throw new DOMException('private timeout','TimeoutError')
   if(message==='rogue placement')return {plan:{action:'place_order'} as unknown as Plan}
@@ -111,6 +114,19 @@ async function checkout(high=false){
   expect(preview.preview.confirmationId).toBeUndefined()
   return user
 }
+it('searches a category through MCP when its label matches no dish, preserving limits',async()=>{
+  const {say}=await session()
+  const r=await say('Browse Synthetic under 120')
+  expect(r.trace.map((v:{tool:string})=>v.tool)).toEqual(['add_to_cart','search_restaurants','search_restaurants','get_menu'])
+  expect(r.menu.results.map((d:{id:string})=>d.id).sort()).toEqual(['D9001','D9006'])
+  expect((await say('Browse quick brunch')).menu.total).toBe(2)
+  expect((await say('Browse unavailable pasta')).restaurants.total).toBe(0)
+})
+it('asks about vague initial requests and keeps the spicy floor despite a moderate plan',async()=>{
+  const {say}=await session()
+  expect((await say('Anything tasty')).type).toBe('clarification')
+  expect((await say('Suggest spicy food')).menu.results[0].spiceLevel).toBe(4)
+})
 it('scripted discovery calls real tools and persists grounded options',async()=>{
   const {say}=await session()
   const result=await say('Find restaurants in Pune')

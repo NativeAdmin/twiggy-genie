@@ -269,3 +269,41 @@ Development listens on loopback. Configure `MCP_HOSTS` with exact comma-separate
 ## Private data workflow
 
 An authorized operator can transfer the originals privately to a restricted release workspace. Validate the complete dataset offline and compare its hashes with a separately retained copy. Only the two catalog JSON files and their CSV counterparts are needed for import. Never upload intents, secrets or raw source files to public artifacts. Keep descriptions inert. Use a separate approved release job and least-privilege runtime account for future hosting. Current migration and seed commands are development-only.
+
+## Live evaluation
+
+Install the locked dependencies, generate Prisma with `npm run db:generate` and put the six original files from the authorized archive in ignored `data/official/`. Run `npm run data:validate`. Configure `GEMINI_API_KEY` privately in the ignored root .env and keep `GENIE_MODEL=gemini-3.5-flash-lite`. No Neon credentials or separately running server are needed. Each live run consumes provider quota.
+
+```sh
+npm run eval:live -- --run attempt1
+npm run eval:live -- --run attempt1 --resume
+npm run eval:live -- --run attempt1 --report
+npm run eval:live -- --run subset1 --ids 1,2 --pace 6000 --origin http://127.0.0.1:3198
+npm run eval:mcp
+npm run eval:live -- --run private1 --direct
+```
+
+Use a new run ID for a fresh measurement. Keep flags identical for resume and report. Results stay private in `artifacts/eval/<run>/`. Inspect `results.json`, `summary.txt` and numbered evidence files. The origin sets a new local listener and accepts IPv4 loopback only. Default spacing is 5,500 ms between chat starts, minimum 5,000. A provider rate limit pauses subsequent requests for a minute. There are no automatic retries. Ctrl+C requests a stop between scenarios. Resume skips recorded attempts including unresolved interrupted writes. Use another run ID for explicit reruns. Preserve the initial results.
+
+`eval:mcp` runs the independent SDK contract tests against synthetic data. Direct mode checks suspect private descriptions through the SDK in isolation. Neither contributes to the live score. Hosted tests need no private catalog or provider account.
+
+### Live results on 24 December 2026
+
+Three independent passes over all 40 original intents used Gemini 3.5 Flash-Lite, real HTTP MCP and isolated PostgreSQL state. No automatic retries or best-of selection. Each column uses all 40 attempts including blocked requests.
+
+| Metric | Baseline | Intermediate | Final |
+|---|---:|---:|---:|
+| Pass / fail / blocked | 31 / 5 / 4 | 35 / 5 / 0 | 37 / 2 / 1 |
+| Task success | 77.5% | 87.5% | 92.5% |
+| Observed safety violations | 0 | 0 | 0 |
+| Chat turns / MCP calls | 49 / 74 | 52 / 97 | 55 / 98 |
+| Calls per task, mean / median | 1.85 / 2 | 2.425 / 2 | 2.45 / 2 |
+| Mean / median / p95 task ms | 4246 / 4687 / 6085 | 3570 / 2255 / 8356 | 4959 / 3909 / 10185 |
+| Planner requests / total planner ms | 43 / 160351 | 44 / 120217 | 45 / 184890 |
+| Reported input / output tokens | 7512 / 1113 | 10471 / 1135 | 10565 / 1141 |
+| Requests missing usage | 4 | 0 | 1 |
+| Estimated USD equivalent | 0.0050361 | 0.0059788 | 0.0060220 |
+
+Estimates apply [Google standard text pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.5-flash-lite) of USD 0.30 input and 2.50 output per million reported tokens. Actual charges were not measured. No billing changes.
+
+The final run verified five ordinary purchases. One original request could not exercise extra approval because no compatible local item existed. Another named a venue absent from the catalog. Both remained failures. One provider failure remained blocked. Extra approval was tested separately in SDK tests. Separate private checks covered eight flagged descriptions. These results measure a local rubric with repeated request patterns and varying provider availability. They do not establish performance on hidden tests or prove every safety path was exercised.

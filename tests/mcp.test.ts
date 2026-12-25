@@ -300,6 +300,14 @@ it('allows exactly one competing MCP placement and records one order',async()=>{
   expect(results.filter(r=>!r.isError)).toHaveLength(1)
   expect(await db.order.count()).toBe(before+1)
 },15000)
+it('rejects invented approvals and enforces a delivery deadline even for direct IDs',async()=>{
+  const a=await actor()
+  await denied(a,'place_order',{confirmationId:'x'.repeat(43)},'invalid_confirmation')
+  await call(a,'add_to_cart',{operation:'constrain',constraints:{maxEta:1}})
+  expect((await call(a,'search_restaurants',{})).matchedDishCount).toBe(0)
+  await denied(a,'add_to_cart',{dishId:'D9001'},'eta_exceeded')
+  expect((await call(a,'view_cart')).items).toEqual([])
+})
 it('preserves every catalog field',async()=>{
   expect(await expectedCatalog()===baseline).toBe(true)
 })
