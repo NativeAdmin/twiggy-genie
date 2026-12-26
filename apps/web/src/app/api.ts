@@ -36,19 +36,19 @@ export function explain(e:unknown){
 }
 export type Profile={displayName:string|null,city:string|null,diet:string|null,allergens:string[],budget:number|null}
 export type Address={id:string,addressLine:string,label:string,city:string,lat:number,lng:number,isDefault:boolean}
-export type Item={dishId:string,name:string,quantity:number,unitPrice:number,subtotal:number}
+export type Item={restaurant?:string,dishId:string,name:string,quantity:number,unitPrice:number,subtotal:number}
 export type Cart={items:Item[],total:number,version:number,deliveryFee:number,etaMinutes:number|null,
   address:Address|null,restaurant:{name:string}|null,eligible:boolean,violations:string[],
   warnings:{code:string,preference:number}[],constraints:{diet:string|null,allergens:string[],budget:number|null,maxEta:number|null}}
-export type Order={id?:string,orderId?:string,items:Item[],total:number,status:string,etaMinutes:number,
+export type Order={simulation?:{mode:string,arrival:string},id?:string,orderId?:string,items:Item[],total:number,status:string,etaMinutes:number,
   createdAt:string,events:{status:string,at:string,sequence:number}[]}
 type Entry={id:string,name:string,price:number,rating:number,isOpen:boolean,etaMinutes:number|null}
 export type Menu={restaurant:{name:string,cuisine:string},results:(Entry&{vegType:string,jainFriendly:boolean,
   allergens:string[],spiceLevel:number,prepMinutes:number})[]}
-export type Thread={id:string,updatedAt:string}
+export type Thread={title?:string,id:string,updatedAt:string}
 export type Turn={requestId?:string,conversationId?:string,type?:string,role?:string,message:string,error?:string,
   preview?:Cart&{expiresAt:string},pendingStage?:string,receipt?:Order,cart?:Cart,
-  menu?:Menu,restaurants?:{results:(Entry&{cuisine:string})[]},
+  menu?:Menu,restaurants?:{results:(Entry&{cuisine:string,matchingDishIds:string[]})[]},
   trace?:{matchedDishCount?:number,tool:string,operation?:string,status:string,ms:number}[]}
 export const money=(n:number)=>'₹'+n.toLocaleString('en-IN',{maximumFractionDigits:2})
 export const when=(s:string)=>new Date(s).toLocaleString('en-IN',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})

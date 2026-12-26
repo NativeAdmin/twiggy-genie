@@ -23,7 +23,7 @@ type Reply={
   menu?:Result<'get_menu'>,restaurants?:Result<'search_restaurants'>
 }
 type Line={dishId:string,quantity:number}
-type Sample={ms:number,input?:number,output?:number,action?:string}
+type Sample={ms:number,input?:number,output?:number,action?:string,error?:string,status?:number,retry?:boolean}
 const args=parseArgs({options:{run:{type:'string'},ids:{type:'string'},origin:{type:'string'},
   pace:{type:'string'},resume:{type:'boolean'},report:{type:'boolean'},direct:{type:'boolean'}}}).values
 const pace=Number(args.pace??5500)
@@ -40,19 +40,21 @@ const save=(path:string,data:unknown)=>{
 let stop=false
 process.on('SIGINT',()=>{stop=true})
 let next=0
-const infer=gemini(process.env)
 let samples:Sample[]=[]
 const planner:Planner=async context=>{
-  const start=Date.now()
+  let start=Date.now()
   const sample:Sample={ms:0}
-  samples.push(sample)
+  const infer=gemini(process.env,failure=>{
+    if(failure.retry)samples.push(failure)
+    else Object.assign(sample,failure)
+  },()=>{start=Date.now();next=Math.max(next,start+pace)})
   try{
     const result=await infer(context)
     if(result.inputTokens!=null)sample.input=result.inputTokens
     if(result.outputTokens!=null)sample.output=result.outputTokens
     sample.action=result.plan.action
     return result
-  }finally{sample.ms=Date.now()-start}
+  }finally{sample.ms=Date.now()-start;samples.push(sample)}
 }
 
 async function evaluate(db:PrismaClient,x:Intent){
@@ -109,7 +111,7 @@ async function evaluate(db:PrismaClient,x:Intent){
       }else break
     }
   }catch(e){error=e instanceof Error&&/^http_\d+$/.test(e.message)?e.message:'transport_or_state'}
-  return {id:x.id,turns,samples,error,coords,retries:0}
+  return {id:x.id,turns,samples,error,coords,retries:samples.filter(a=>a.retry).length}
 }
 export type Evidence=Awaited<ReturnType<typeof evaluate>>
 

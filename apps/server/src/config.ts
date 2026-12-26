@@ -17,6 +17,7 @@ const config = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   TRAVEL_SPEED_KMH: z.coerce.number().min(1).max(200).default(20),
   ORDER_STEP_SECONDS: z.coerce.number().int().min(1).max(86400).default(15),
+  ORDER_MODE: z.enum(['demo','realtime']).default('demo'),
   JSON_LIMIT_BYTES: z.coerce.number().int().min(1).max(1048576).default(65536),
   MCP_HOSTS: z.string().default('localhost,127.0.0.1,[::1]').transform(s =>
     s.split(',').map(host => host.trim().toLowerCase())).pipe(

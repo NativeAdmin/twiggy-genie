@@ -1,3 +1,4 @@
+import { schedule } from '../apps/server/src/commerce/orders.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { beforeAll, afterAll, expect, it, vi } from 'vitest'
 import request from 'supertest'
@@ -240,11 +241,17 @@ it('rolls back consumption and order writes when event insertion fails',async()=
   }
   await a.place(token).expect(201)
 })
+it('separates preparation and travel from the accelerated demo',()=>{
+  const start=new Date(0)
+  expect(schedule({mode:'realtime',stepMs:1000},start,10,19).deadlines).toEqual([60000,120000,600000,1140000])
+  expect(schedule({mode:'demo',stepMs:1000},start,10,19).deadlines).toEqual([1000,2000,3000,4000])
+})
 it('recovers missed events after restart without duplicate or backward transitions',async()=>{
   const {a,token}=await prepared()
   const order=(await a.place(token).expect(201)).body
+  expect(Date.parse(order.simulation.arrival)-Date.parse(order.createdAt)).toBe(60000)
   time+=60000
-  await tick({...ctx})
+  await tick({...ctx,stepMs:900000})
   await tick({...ctx})
   const r=await a.get('orders/'+order.id)
   expect(r.body.status).toBe('DELIVERED')

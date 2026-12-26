@@ -1,3 +1,4 @@
+import { redact } from './questions.js'
 import { stream } from '../events.js'
 import { memory, changeMemory } from './memory.js'
 import { Router } from 'express'
@@ -23,7 +24,9 @@ export function agentRoutes(db:PrismaClient,key:Uint8Array,now:()=>Date,planner:
   const router=Router()
   const auth=sessions(db,key)
   router.use(async(req,res,next)=>{
+    const started=performance.now()
     const user=await auth.resolve(req.headers.authorization)
+    res.locals.authMs=Math.round(performance.now()-started)
     res.locals.uid=user.id
     next()
   })
@@ -46,8 +49,11 @@ export function agentRoutes(db:PrismaClient,key:Uint8Array,now:()=>Date,planner:
     res.status(201).json(await db.conversation.create({data:{userId:String(res.locals.uid)},select}))
   })
   router.get('/conversations',async(_req,res)=>{
-    res.json({conversations:await db.conversation.findMany({where:{userId:String(res.locals.uid)},
-      select,orderBy:[{updatedAt:'desc'},{id:'desc'}],take:50})})
+    const rows=await db.conversation.findMany({where:{userId:String(res.locals.uid)},
+      select:{...select,messages:{where:{role:'USER'},select:{content:true},orderBy:{sequence:'asc'},take:1}},
+      orderBy:[{updatedAt:'desc'},{id:'desc'}],take:50})
+    res.json({conversations:rows.map(({messages,...thread})=>({...thread,
+      title:redact(messages[0]?.content??'').slice(0,50)}))})
   })
   router.get('/conversations/:id/messages',async(req,res)=>{
     const conversation=await db.conversation.findFirst({where:{id:id.parse(req.params.id),userId:String(res.locals.uid)},
@@ -57,6 +63,7 @@ export function agentRoutes(db:PrismaClient,key:Uint8Array,now:()=>Date,planner:
     res.json({messages:conversation.messages.reverse()})
   })
   router.post('/chat',async(req,res)=>{
+    const started=performance.now()
     const {conversationId,requestId,message,previewRequestId}=body.parse(req.body)
     const userId=String(res.locals.uid)
     const cid=conversationId??digest('new',userId,requestId)
@@ -73,7 +80,8 @@ export function agentRoutes(db:PrismaClient,key:Uint8Array,now:()=>Date,planner:
       const row=await tx.conversation.findFirstOrThrow({where})
       const state=stateSchema.parse(row.constraints??{})
       if(state.busyUntil && state.busyUntil>Date.now())throw new ApiError(409,'turn_in_progress')
-      const latest=await tx.message.findFirst({where:{conversationId:cid},orderBy:{sequence:'desc'}})
+      const recent=await tx.message.findMany({where:{conversationId:cid},orderBy:{sequence:'desc'},take:16,select:{role:true,content:true,sequence:true}})
+      const latest=recent[0]
       // A second tab must never authorize a different preview with an old button.
       if(previewRequestId){
         const before=await tx.message.findFirst({where:{conversationId:cid,role:'USER'},orderBy:{sequence:'desc'},select:{id:true}})
@@ -86,18 +94,26 @@ export function agentRoutes(db:PrismaClient,key:Uint8Array,now:()=>Date,planner:
       if(!created.count)throw new ApiError(409,'duplicate_request')
       await tx.conversation.update({where,data:{pendingConfirmationId:null,
         constraints:{...state,lease,busyUntil:Date.now()+240000}}})
-      return {sequence,state,sealed:row.pendingConfirmationId}
+      return {recent,state,sealed:row.pendingConfirmationId}
     })
-    const {sequence,state,sealed}=admission
+    const {recent,state,sealed}=admission
+    const sequence=(recent[0]?.sequence??0)+1
     const emit=req.get('Accept')==='text/event-stream'?stream(res):undefined
     const wrapping=createHash('sha256').update(key).update(digest('genie-v1',userId,cid)).digest()
     const previous=sealed ? await compactDecrypt(sealed,wrapping).then(r=>Buffer.from(r.plaintext).toString())
       .catch(()=>undefined) : undefined
-    const recent=await db.message.findMany({where:{conversationId:cid,role:'USER',sequence:{lt:sequence}},
-      orderBy:{sequence:'desc'},take:6,select:{content:true}})
+    const history=recent.reverse().flatMap(m=>{
+      if(m.role==='USER')return ['User '+redact(m.content)]
+      // Suppress address-bearing checkout summaries and arbitrary private identifiers.
+      if(m.role==='ASSISTANT' && !/confirm|approval|address|₹.*min.*reply/i.test(m.content))
+        return ['Genie '+redact(m.content)]
+      return []
+    })
+    const contextMs=Math.round(performance.now()-started)
     const port=req.socket.localPort
     const endpoint=new URL('http://127.0.0.1:'+port+'/mcp')
-    const result=await run({message,state,previous,history:recent.reverse().map(r=>r.content.slice(0,300)),
+    const result=await run({message,state,previous,history,
+      latestOrder:async()=> (await db.order.findFirst({where:{userId},orderBy:[{createdAt:'desc'},{id:'desc'}],select:{id:true}}))?.id,
       endpoint,token:req.headers.authorization!.slice(7),planner,now,recall:()=>memory(db,userId),emit})
     const capability=result.secret ? await new CompactEncrypt(Buffer.from(result.secret))
       .setProtectedHeader({alg:'dir',enc:'A256GCM'}).encrypt(wrapping) : null
@@ -107,6 +123,7 @@ export function agentRoutes(db:PrismaClient,key:Uint8Array,now:()=>Date,planner:
       if(!saved.count)throw new ApiError(409,'turn_superseded')
       await tx.message.create({data:{conversationId:cid,role:'ASSISTANT',content:result.reply.message,sequence:sequence+1}})
     })
+    Object.assign(result.reply.metrics.timing,{authMs:res.locals.authMs,contextMs})
     const final={conversationId:cid,requestId,...result.reply}
     if(emit){
       if(final.preview)emit('preview',final.preview)

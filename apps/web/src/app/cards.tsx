@@ -1,4 +1,3 @@
-import {watch} from './streams'
 import {useEffect,useState} from 'react'
 import {ShoppingBag,Minus,Plus,ArrowRight,Clock,ShieldCheck,Star,Utensils,Store,Check,ChevronDown,Activity,Trash2,MapPin} from 'lucide-react'
 import {money,when,type Cart,type Order,type Turn,type Item} from './api'
@@ -35,23 +34,35 @@ export function Basket({cart,mutate,checkout,settings}:{settings:()=>void,cart:C
   </section>
 }
 export function Receipt({order,cancel}:{order:Order,cancel?:(id:string)=>void}){
-  const [updates,append]=useState<Order['events']>([])
-  const [offline,warn]=useState(false)
-  const id=order.id??order.orderId
-  const cursor=order.events.at(-1)?.sequence??0
+  const {events,status,simulation}=order
+  const terminal=status==='DELIVERED'||status==='CANCELLED'
+  const [now,setNow]=useState(()=>Date.now())
   useEffect(()=>{
-    if(!id||['CANCELLED','DELIVERED'].includes(order.status))return
-    return watch(id,cursor,e=>append(prev=>prev.some(v=>v.sequence===e.sequence)?prev:[...prev,e]),()=>warn(true))
-  },[id,cursor,order.status])
-  const events=[...order.events,...updates.filter(e=>e.sequence>cursor)]
-  const status=events.at(-1)?.status??order.status
-  return <article className="card stack receipt" aria-live="polite">
-    {offline&&<small>Live updates interrupted. Refresh My orders.</small>}
-    <div className="between"><h3>{status.replaceAll('_',' ')}</h3><b>{money(order.total)}</b></div>
+    if(terminal||!simulation)return
+    let timer:ReturnType<typeof setTimeout>
+    const deadline=Date.parse(simulation.arrival)
+    function update(){
+      const current=Date.now()
+      setNow(current)
+      if(current<deadline)timer=setTimeout(update,(deadline-current)%1000+1)
+    }
+    update()
+    return ()=>clearTimeout(timer)
+  },[terminal,simulation])
+  const left=simulation?Math.max(0,Math.ceil((Date.parse(simulation.arrival)-now)/1000)):0
+  const steps=['PLACED','ACCEPTED','PREPARING','OUT_FOR_DELIVERY','DELIVERED']
+  return <article className="card stack receipt">
+    <b>{order.items[0]?.restaurant}</b>
+    <div className="between"><h3 aria-live="polite">{status.replaceAll('_',' ')}</h3><b>{money(order.total)}</b></div>
     <small>Order #{order.id??order.orderId}</small>
     <Lines items={order.items}/>
     <p>Simulated delivery · Original estimate {order.etaMinutes} min</p>
-    <ol>{events.map(event=><li key={event.sequence} className="between"><span><Check/>{event.status.replaceAll('_',' ')}</span>{when(event.at)}</li>)}</ol>
+    {!terminal&&simulation&&<div className="arrival">
+      <strong>{simulation.mode==='demo'?'Demo':'Real-time simulation'} · {left?Math.floor(left/60)+':'+String(left%60).padStart(2,'0')+' remaining':'Awaiting delivery update'}</strong>
+      <small>Scheduled arrival {new Date(simulation.arrival).toLocaleTimeString('en-IN')}</small>
+    </div>}
+    <ol>{events.map(event=><li key={event.sequence} className="between"><span><Check/>{event.status.replaceAll('_',' ')}</span>{new Date(event.at).toLocaleString('en-IN')}</li>)}
+      {!terminal&&steps.slice(steps.indexOf(status)+1).map(step=><li key={step} className="upcoming">{step.replaceAll('_',' ')}</li>)}</ol>
     {cancel&&order.id&&['PLACED','ACCEPTED'].includes(status)&&<button className="secondary" onClick={()=>{if(confirm('Cancel this order?'))cancel(order.id!)}}>Cancel order</button>}
   </article>
 }
@@ -68,7 +79,7 @@ function Approval({turn,active,send}:{turn:Turn,active:boolean,send:(s:string)=>
   return <article className="card stack preview">
     <h3>{additional?'Additional approval required':'Review your order'}</h3>
     <strong>{p.restaurant?.name}</strong><Lines items={p.items}/>
-    <p><MapPin/>{p.address?.label} · {p.address?.addressLine}, {p.address?.city}</p>
+    <p><MapPin/>{p.address?.label} · {p.address?.addressLine}{p.address?.city!==p.address?.addressLine?', '+p.address?.city:''}</p>
     <Totals cart={p}/>
     {active&&!expired?<><small>Expires {when(p.expiresAt)}</small>
       {p.total>2000&&<p className="warning">{additional?'This final approval places your order.':'Above ₹2,000. Another approval will be required.'}</p>}
@@ -77,7 +88,7 @@ function Approval({turn,active,send}:{turn:Turn,active:boolean,send:(s:string)=>
       <button onClick={()=>send('decline')}>Decline</button></>:<small>{expired?'Expired. Request a fresh preview.':'Previous preview'}</small>}
   </article>
 }
-export function Message({turn,active,send,mutate,openMenu}:{turn:Turn,active:boolean,send:(s:string)=>void,mutate:Mutate,openMenu:(id:string)=>void}){
+export function Message({turn,active,send,mutate,openMenu}:{turn:Turn,active:boolean,send:(s:string)=>void,mutate:Mutate,openMenu:(id:string,ids:string[])=>void}){
   if(turn.role==='USER')return <p className="bubble">{turn.message}</p>
   return <article className="answer">
     {!turn.preview&&!turn.receipt&&!turn.menu?.results.length&&!turn.restaurants?.results.length&&<p>{turn.message}</p>}
@@ -91,13 +102,13 @@ export function Message({turn,active,send,mutate,openMenu}:{turn:Turn,active:boo
           <small>Listed allergens · {v.allergens.map(a=>a.replace('_',' ')).join(', ')||'None listed'}</small></>}
         <small><Clock/> {v.isOpen?v.etaMinutes==null?'Open · ETA unavailable':v.etaMinutes+' min':'Closed'}</small>
         <div className="between"><b>{'cuisine' in v?'From ':''}{money(v.price)}</b>
-          {'cuisine' in v?<button className="secondary" onClick={()=>openMenu(v.id)}>Menu</button>:
+          {'cuisine' in v?<button className="secondary" onClick={()=>openMenu(v.id,v.matchingDishIds)}>Menu</button>:
             <button className="secondary" disabled={!v.isOpen} onClick={()=>mutate('cart/items','POST',{dishId:v.id,quantity:1})}><Plus/>Add</button>}</div>
       </div>)}</div>}
     {turn.menu&&<small>Listed ingredients only. Cross-contact is possible.</small>}
     {turn.preview&&<Approval turn={turn} active={active} send={send}/>}
     {turn.receipt&&<Receipt order={turn.receipt}/>}
-    {turn.cart&&!turn.receipt&&<div className="card stack"><Lines items={turn.cart.items}/><Totals cart={turn.cart}/></div>}
+    {turn.cart&&!turn.receipt&&turn.cart.items.length>0&&<div className="card stack"><Lines items={turn.cart.items}/><Totals cart={turn.cart}/></div>}
     {!!turn.trace?.length&&<details className="trace"><summary><Activity/>{turn.trace.length} tool {turn.trace.length===1?'call':'calls'}<ChevronDown/></summary>
       {turn.trace.map((e,i)=><div className="between" key={i}><span>{e.tool.replaceAll('_',' ')} {e.operation}</span><span>{e.matchedDishCount!=null?e.matchedDishCount+" matches · ":""}{e.status} · {e.ms} ms</span></div>)}</details>}
   </article>

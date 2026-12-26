@@ -10,7 +10,7 @@ function start() {
   const db = openDatabase(config.DATABASE_URL)
   const key = signingKey(process.env)
   const ctx = { db: db.client, speed: config.TRAVEL_SPEED_KMH,
-    stepMs: config.ORDER_STEP_SECONDS * 1000, now: () => new Date() }
+    mode:config.ORDER_MODE, stepMs: config.ORDER_STEP_SECONDS * 1000, now: () => new Date() }
   const stopSimulator = startSimulator(ctx, () => log('failed'))
   const server = application(config,ctx,key,db.probe)
     .listen(config.PORT, config.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1', () => log('started'))

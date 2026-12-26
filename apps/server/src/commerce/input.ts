@@ -11,13 +11,16 @@ export const pagination = z.strictObject({
   limit: queryNumber.pipe(z.int().min(1).max(50)).default(20),
   offset: queryNumber.pipe(z.int().min(0).max(10000)).default(0),
 })
+export const dishClass = z.enum(['veg','egg','nonveg','jain'])
 export const filters = pagination.extend({
+  dishClass: dishClass.optional(),
   city: city.optional(), cuisine: term.optional(), name: term.optional(), dish: term.optional(),
   diet: diet.optional(),
   allergens: term.transform(s => s.split(',')).pipe(allergens).optional(),
   minPrice: queryNumber.pipe(budget).optional(), maxPrice: queryNumber.pipe(budget).optional(),
   budget: queryNumber.pipe(budget).optional(),
   minRating: queryNumber.pipe(z.number().min(0).max(5)).optional(),
+  maxSpiceLevel: queryNumber.pipe(z.int().min(0).max(5)).optional(),
   spiceLevel: queryNumber.pipe(z.int().min(0).max(5)).optional(),
   maxEta: queryNumber.pipe(z.int().positive()).optional(),
   isOpen: z.enum(['true','false']).transform(s => s === 'true').optional(),

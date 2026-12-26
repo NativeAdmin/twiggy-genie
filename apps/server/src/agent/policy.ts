@@ -30,6 +30,16 @@ export function amount(s:string){
     .match(/\b(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten)\b/)
   return match?Number.isNaN(Number(match[1]))?words.indexOf(match[1]!):Number(match[1]):undefined
 }
+// Exclusions are not positive dish requests. Match the compound before the standalone veg token.
+export function requestedClass(text:string){
+  const positive=text.toLowerCase().replace(/\bnon[\s-]*veg(?:etarian)?\b/g,'nonveg')
+    .replace(/\b(?:no|avoid|exclude|without|allergic to)\s+(?:any\s+)?(?:eggs?|chicken|meat|nonveg)\b/g,'')
+    .replace(/\b(?:eggs?|chicken|meat|nonveg)(?:[- ]free|\s+nahi)\b/g,'')
+  if(/\bjain\b/.test(positive))return 'jain'
+  if(/\b(?:nonveg|chicken|meat|mutton)\b/.test(positive))return 'nonveg'
+  if(/\beggs?\b/.test(positive))return 'egg'
+  if(/\bveg(?:etarian)?\b/.test(positive))return 'veg'
+}
 export function limits(text:string,p:Plan){
   const explicit=/(?:under|below|budget(?: of)?|up to|at most|within|max(?:imum)?|less than)\s*(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d+)?)(?![\d.]|\s*min)/i.exec(text)
   const eta=/(\d+)\s*min(?:utes?|s)?\b/i.exec(text)

@@ -4,7 +4,7 @@ import type { Cart, Dish, Prisma } from '../generated/client.js'
 import { owner, ApiError, type Identity } from '../auth/identity.js'
 import { atomic, destination, etaMinutes, inr, type Context, type Tx } from './core.js'
 import { restaurantInfo } from './catalog.js'
-import { readOrder } from './orders.js'
+import { readOrder, schedule } from './orders.js'
 import { storedCart, type Limits } from './input.js'
 import { evaluate, intersect } from './policy.js'
 import bcrypt from 'bcrypt'
@@ -68,6 +68,7 @@ async function summary(tx: Tx, ctx: Context, user: Identity, cart: Pick<Basket,'
   if (address && restaurant && eta === null) blockers.push('outside_delivery_city')
   return {
     address, restaurant, items, total, eta, violations, policyRevision: profile?.policyRevision,
+    preparation:Math.max(0,...cart.items.map(i=>i.dish.prepMinutes)),
     binding: { limits, eta, diet: profile?.diet ?? null, allergens: profile?.allergens ?? [],
       preference: profile?.budgetPaise ?? null, restaurantRevision: restaurant?.updatedAt.toISOString() ?? null,
       dishRevisions: cart.items.map(i => i.dish.updatedAt.toISOString()) },
@@ -244,13 +245,14 @@ export async function placeOrder(ctx: Context, user: Identity, confirmationId: s
       where: active, data: { consumedAt: now },
     })
     if (consumed.count !== 1) throw invalid
+    const plan=schedule(ctx,now,order.preparation,order.eta)
     const placed = await tx.order.create({ data: {
       ...owner(user), confirmationId: conf.id, cartId: cart.id, cartVersion: cart.version,
       totalPaise: order.total, destination: order.address, etaMinutes: order.eta,
-      createdAt: now, nextDueAt: new Date(now.getTime()+ctx.stepMs),
+      createdAt: now, nextDueAt: new Date(plan.deadlines[0]!),
       items: { create: order.items.map(i => ({
         dishId: i.dishId, dishName: i.name, restaurantName: order.restaurant.name,
-        quantity: i.quantity, unitPricePaise: i.unitPricePaise, snapshot: i,
+        quantity: i.quantity, unitPricePaise: i.unitPricePaise, snapshot: {...i,schedule:plan},
       })) },
       events: { create: { status: 'PLACED', sequence: 1, createdAt: now } },
     } })

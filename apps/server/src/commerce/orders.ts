@@ -1,6 +1,19 @@
 import { owner, ApiError, type Identity } from '../auth/identity.js'
 import type { OrderStatus, Prisma } from '../generated/client.js'
 import { atomic, inr, type Context, type Tx } from './core.js'
+import { z } from 'zod'
+
+const scheduleSchema=z.object({mode:z.enum(['demo','realtime']),deadlines:z.array(z.number()).length(4)})
+export function schedule(ctx:Pick<Context,'mode'|'stepMs'>,start:Date,prep:number,eta:number){
+  const mode=ctx.mode??'demo'
+  const cooking=prep*60000
+  const offsets=mode==='demo'?[1,2,3,4].map(n=>n*ctx.stepMs):
+    [Math.min(60000,cooking/5),Math.min(120000,cooking*0.4),cooking,eta*60000]
+  return {mode,deadlines:offsets.map(ms=>start.getTime()+ms)}
+}
+function persisted(snapshot:Prisma.JsonValue|undefined){
+  return z.object({schedule:scheduleSchema}).safeParse(snapshot).data?.schedule
+}
 
 const next: Partial<Record<OrderStatus, OrderStatus>> = {
   PLACED: 'ACCEPTED', ACCEPTED: 'PREPARING', PREPARING: 'OUT_FOR_DELIVERY', OUT_FOR_DELIVERY: 'DELIVERED',
@@ -13,7 +26,9 @@ export function transition(from: OrderStatus, to: OrderStatus) {
 const include = { items: { orderBy: { dishId: 'asc' } }, events: { orderBy: { sequence: 'asc' } } } as const
 type FullOrder = Prisma.OrderGetPayload<{ include: typeof include }>
 export function receipt(order: FullOrder) {
+  const plan=persisted(order.items[0]?.snapshot)
   return {
+    ...(plan?{simulation:{mode:plan.mode,arrival:new Date(plan.deadlines[3]!).toISOString()}}:{}),
     id: order.id, status: order.status, createdAt: order.createdAt, destination: order.destination,
     etaMinutes: order.etaMinutes, total: inr(order.totalPaise),
     items: order.items.map(i => ({ dishId: i.dishId, name: i.dishName, restaurant: i.restaurantName,
@@ -33,14 +48,16 @@ async function progress(tx: Tx, ctx: Context, id: string, userId: string, cancel
   const where = { id, userId }
   const row = await tx.order.findFirst({ where, select: {
     status: true, nextDueAt: true, _count: { select: { events: true } },
+    items:{take:1,select:{snapshot:true}},
   } })
   if (!row) throw new ApiError(404, 'order_not_found')
   let { status, nextDueAt } = row
   let sequence = row._count.events
+  const plan=persisted(row.items[0]?.snapshot)
   const now = ctx.now()
   async function append(to: OrderStatus, at: Date) {
     transition(status,to)
-    const due = next[to] ? new Date(at.getTime() + ctx.stepMs) : null
+    const due = next[to] ? new Date(plan?.deadlines[sequence]??at.getTime()+ctx.stepMs) : null
     const changed = await tx.order.updateMany({
       where: { ...where, status }, data: { status: to, nextDueAt: due },
     })

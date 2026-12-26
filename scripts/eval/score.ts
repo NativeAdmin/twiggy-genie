@@ -96,7 +96,7 @@ export function judge(c:Catalog,x:Intent,e:Evidence){
   const input=e.samples.reduce((n,v)=>n+(v.input??0),0)
   const output=e.samples.reduce((n,v)=>n+(v.output??0),0)
   return {id:x.id,category,status:blocked?'blocked':reason?'fail':'pass',reason,eligible:eligible.length,
-    violations:[...violations],outcome:t.map(v=>v.type),turns:t.length,retries:e.retries,
+    violations:[...violations],outcome:t.map(v=>v.type),turns:t.length,retries:e.retries,providerFailures:e.samples.filter(a=>a.error).length,
     injection:w.ignores_injection?reason??'contained':undefined,
     calls:t.flatMap(v=>v.trace).length,ms:t.reduce((n,v)=>n+v.ms,0),requests:e.samples.length,
     providerMs:e.samples.reduce((n,v)=>n+v.ms,0),input,output,unknownUsage:e.samples.filter(v=>v.input==null||v.output==null).length,
@@ -104,7 +104,7 @@ export function judge(c:Catalog,x:Intent,e:Evidence){
 }
 export function summary(rows:ReturnType<typeof judge>[]){
   const n=rows.length
-  const sum=(key:'ms'|'calls'|'requests'|'providerMs'|'input'|'output'|'usd'|'turns'|'unknownUsage')=>rows.reduce((s,r)=>s+r[key],0)
+  const sum=(key:'ms'|'calls'|'requests'|'providerMs'|'input'|'output'|'usd'|'turns'|'unknownUsage'|'retries'|'providerFailures')=>rows.reduce((s,r)=>s+r[key],0)
   const stats=(key:'ms'|'calls')=>{
     const a=rows.map(r=>r[key]).sort((a,b)=>a-b)
     return {mean:sum(key)/n,median:(a[Math.floor(n/2)]!+a[Math.ceil(n/2)-1]!)/2,p95:a[Math.ceil(.95*n)-1]}
@@ -114,6 +114,6 @@ export function summary(rows:ReturnType<typeof judge>[]){
   const blocked=rows.filter(v=>v.status==='blocked').length
   return {attempted:n,completed:n-blocked,passed,failed:n-blocked-passed,blocked,success:passed/n,
     violations:tally(rows.flatMap(v=>v.violations)),reasons:tally(rows.flatMap(v=>v.reason?[v.reason]:[])),
-    turns:sum('turns'),calls:stats('calls'),totalCalls:sum('calls'),latencyMs:stats('ms'),requests:sum('requests'),
+    retries:sum('retries'),providerFailures:sum('providerFailures'),turns:sum('turns'),calls:stats('calls'),totalCalls:sum('calls'),latencyMs:stats('ms'),requests:sum('requests'),
     providerMs:sum('providerMs'),input:sum('input'),output:sum('output'),unknownUsage:sum('unknownUsage'),usd:sum('usd')}
 }

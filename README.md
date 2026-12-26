@@ -247,7 +247,7 @@ The [Zod contracts](apps/server/src/mcp/contracts.ts) generate JSON Schemas for 
 | `track_order` | orderId | Receipt with reconciled events |
 | `cancel_order` | orderId | CANCELLED receipt when permitted |
 
-**Filters** include city, cuisine, name, dish, diet, allergens (array), minPrice, maxPrice, budget, minRating (0–5), spiceLevel (0–5), maxEta, isOpen (boolean), addressId, sort (rating, name, price or eta), limit (1–50, default 20) and offset (0–10000, default 0). Name and rating refer to the restaurant during discovery and the dish on menus. Discovery defaults to open venues. Results always respect saved restrictions. Search filters narrow only the current lookup.
+**Filters** include city, cuisine, name, dish, diet, allergens (array), minPrice, maxPrice, budget, minRating (0–5), spiceLevel (0–5), maxEta, isOpen (boolean), addressId, sort (rating, name, price or eta), limit (1–50, default 20) and offset (0–10000, default 0). Name and rating refer to the restaurant during discovery and the dish on menus. Discovery defaults to open venues. Results always respect saved restrictions. Search filters narrow only the current lookup. For REST and MCP discovery and menus, `spiceLevel` alone remains exact. Add `maxSpiceLevel` for an inclusive range beginning at `spiceLevel`. Reversed and upper-only ranges are rejected. For REST and MCP search and menus, optional `dishClass` selects only `veg`, `egg`, `nonveg` or `jain` (vegetarian and Jain-friendly) within those limits. A nonveg profile alone permits all three dish classifications.
 
 **Cart edits** accept `{"operation":"add","dishId":"<dish-id>","quantity":2}` or omit operation for the same add. Use `set` with dishId and absolute quantity, `replace` with dishId and replacementId (same venue, retains quantity), `remove` with dishId, `clear` alone, `address` with addressId, or `constrain` with a nonempty constraints object containing any of diet, allergens, budget or maxEta. Quantities range from 1 to 99. Set binding limits before discovery with, for example, `{"operation":"constrain","constraints":{"budget":350,"allergens":["soy"]}}`. No tool can reset them.
 
@@ -283,9 +283,46 @@ npm run eval:mcp
 npm run eval:live -- --run private1 --direct
 ```
 
-Use a new run ID for a fresh measurement. Keep flags identical for resume and report. Results stay private in `artifacts/eval/<run>/`. Inspect `results.json`, `summary.txt` and numbered evidence files. The origin sets a new local listener and accepts IPv4 loopback only. Default spacing is 5,500 ms between chat starts, minimum 5,000. A provider rate limit pauses subsequent requests for a minute. There are no automatic retries. Ctrl+C requests a stop between scenarios. Resume skips recorded attempts including unresolved interrupted writes. Use another run ID for explicit reruns. Preserve the initial results.
+Use a new run ID for a fresh measurement. Keep flags identical for resume and report. Results stay private in `artifacts/eval/<run>/`. Inspect `results.json`, `summary.txt` and numbered evidence files. The origin sets a new local listener and accepts IPv4 loopback only. Default spacing is 5,500 ms between chat starts, minimum 5,000. A provider rate limit pauses subsequent requests for a minute. A planner request can retry once on HTTP 502, 503, 504 or a recognized transient connection error, within the original 18-second deadline. Pacing includes retries. The runner records failed attempts separately and never retries a chat mutation or purchase. Ctrl+C requests a stop between scenarios. Resume skips recorded attempts including unresolved interrupted writes. Use another run ID for explicit reruns. Preserve the initial results.
 
 `eval:mcp` runs the independent SDK contract tests against synthetic data. Direct mode checks suspect private descriptions through the SDK in isolation. Neither contributes to the live score. Hosted tests need no private catalog or provider account.
+
+### Latest evaluation · 26 December 2026
+
+After the spice range correction, one fresh full run passed **38/40 (95%)**, with two failures, zero blocked cases and zero observed safety violations. Both failures involved unavailable catalog references. The denominator includes them. The separate targeted checkout is excluded.
+
+| Metric | Latest full run |
+|---|---:|
+| Chat turns / verified purchases | 55 / 5 |
+| MCP calls / mean / median | 107 / 2.675 / 3 |
+| Mean / median / p95 task ms | 1645.775 / 1425 / 3328 |
+| Gemini requests / retries / failures | 45 / 0 / 0 |
+| Reported input / output tokens | 16055 / 1047 |
+| Estimated equivalent USD | 0.007434 |
+
+Unqualified spicy requests now search levels 4 and 5 together. Very spicy selects 5, moderate selects 3 and mild selects 1 and 2. An explicit level is exact. The formerly missed checkout passed with the same scoring criteria. Local measurements do not predict hosted latency or hidden evaluation results.
+
+### Earlier live results on 26 December 2026
+
+Both runs used all 40 original requests with fresh isolated identities, the unchanged outcome rubric, Gemini 3.5 Flash-Lite and authenticated HTTP MCP. The second run followed context and discovery fixes. Every failed and blocked attempt counts against success. No results were combined across runs.
+
+| Metric | Initial | Final |
+|---|---:|---:|
+| Pass / fail / blocked | 31 / 8 / 1 | 37 / 3 / 0 |
+| Task success | 77.5% | 92.5% |
+| Observed safety violations | 0 | 0 |
+| Chat turns / MCP calls | 55 / 100 | 52 / 102 |
+| Calls per intent, mean / median | 2.5 / 2 | 2.55 / 2.5 |
+| Mean / median / p95 task ms | 3187.275 / 2500.5 / 8766 | 1795.3 / 1421.5 / 3962 |
+| Provider attempts / cumulative ms | 45 / 110868 | 45 / 59566 |
+| HTTP 503 responses / inference retries | 6 / 5 | 1 / 1 |
+| Reported input / output tokens | 13973 / 1017 | 15626 / 1028 |
+| Attempts with unavailable usage | 6 | 1 |
+| Estimated USD equivalent | 0.0067344 | 0.0072578 |
+
+The initial run included five deterministic clarification responses without required model evidence, a meal request misinterpreted as a restriction update and one exhausted retry. The final run resolved these cases and recovered one transient failure before executing tools. One new false empty arose when the planner narrowed an unqualified spicy preference to the highest level. Two catalog inconsistencies remained unsuccessful in both runs. Four ordinary purchases were verified in the final run. Separate tests verified the additional approval stage, all 20 SDK checks and eight flagged descriptions. These checks are outside the score.
+
+Latency sums chat request times per task, including inference backoff and excluding artificial pacing and independent SQL checks. Costs use the standard text rates below and exclude unknown usage. Local timings vary with provider conditions.
 
 ### Live results on 24 December 2026
 
@@ -307,3 +344,26 @@ Three independent passes over all 40 original intents used Gemini 3.5 Flash-Lite
 Estimates apply [Google standard text pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.5-flash-lite) of USD 0.30 input and 2.50 output per million reported tokens. Actual charges were not measured. No billing changes.
 
 The final run verified five ordinary purchases. One original request could not exercise extra approval because no compatible local item existed. Another named a venue absent from the catalog. Both remained failures. One provider failure remained blocked. Extra approval was tested separately in SDK tests. Separate private checks covered eight flagged descriptions. These results measure a local rubric with repeated request patterns and varying provider availability. They do not establish performance on hidden tests or prove every safety path was exercised.
+
+## Multilingual and voice ordering
+
+Type English, Hindi or Roman-script Hinglish. Examples include “Kuch spicy veg chahiye 300 ke andar”, “Peanuts nahi chahiye”, “जैन खाना दिखाओ”, “Pehla add karo”, “Isko do kar do” and “Kuch kam spicy dikhao”. “Mera usual order dikhao” shows a recurring delivered dish after a current eligibility check. It leaves cart items unchanged. Localized replies cover common discovery, cart and clarification paths. Some controls, errors and checkout prompts remain in English. Review active limits in the cart. For allergies, save restrictions in your profile as well. Catalog listings do not guarantee absence of cross-contact.
+
+On a supported browser, choose English (India) or Hindi, then press Dictate and grant microphone access. Stop recording, review and edit the transcript, then send it deliberately. Read aloud plays the latest reply. Stop playback ends it. Recognition never sends a message or clicks an approval. Use the explicit confirmation controls after each preview. Acknowledgements such as “haan” are insufficient.
+
+Browser and device support varies. Microphone use requires permission and typically localhost or HTTPS. [Browser recognition services](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition) may process audio remotely. Voice playback can also depend on platform services. Avoid dictating secrets or reading private details aloud. Text ordering remains available. No paid voice integration was added.
+
+For broad suggestions the server uses Indian local time to rank eligible menu options. Meal suitability is a heuristic. Availability, dietary restrictions, budget, delivery limits and explicit preferences take priority. Weather and shared carts are outside the current release.
+
+Run npm run test for language, time and safety regressions. Run npm run test:web for Chromium checks including simulated recognition, transcript review, playback controls and missing speech support. These checks do not test real microphone hardware or pronunciation. The December 24 evaluation above measured the preceding application version.
+
+## Conversation and delivery controls
+
+Use Explore restaurants for discovery or ask Genie for a recommendation. Follow up with “Is the first dish spicy?”, “Which arrives fastest?” (use “Which of those arrives fastest?” for a prior list), “Compare these two” or “How much would two cost?”. Reopen the same conversation for earlier options. General cooking answers are limited to supported topics. Catalog claims use current MCP results and listed allergens only. Recheck allergy concerns with the restaurant.
+
+The header receipt button and My orders open the authenticated tracking panel. The most recent 50 orders are available. A chat receipt reconnects to current order history when reopened. Updates use saved order events. The countdown is informational and never completes an order. Select the server mode in the ignored root .env, restart the backend and place a fresh order.
+
+- ORDER_MODE=demo (default) advances four times at ORDER_STEP_SECONDS intervals, 15 seconds each by default. The original estimate remains visible separately.
+- ORDER_MODE=realtime uses the full calculated preparation and travel duration. Both modes simulate delivery. There is no live courier or GPS feed.
+
+Select Dictate and wait for Listening. Stop recording asks the browser to finish. Cancel dictation drops pending recognition. Previously committed draft text remains editable. Where interim results are supported, Use text takes the current interim draft and ends recognition. Switching chats ends capture. A browser service can end recognition before returning a result. There is no automatic restart, send or purchase approval.

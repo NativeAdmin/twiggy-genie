@@ -3,6 +3,7 @@ import { ApiError, type Identity } from '../auth/identity.js'
 import { destination, etaMinutes, inr, type Context } from './core.js'
 import { compatible, discoveryPolicy } from './policy.js'
 import type { Filters } from './input.js'
+import { venueKey } from './venue.js'
 
 export function restaurantInfo(r: Restaurant) {
   return { id: r.id, name: r.name, city: r.city, cuisine: r.cuisine, rating: r.rating,
@@ -44,18 +45,28 @@ async function eligible(ctx: Context, user: Identity, f: Filters, menuId?: strin
   })
   if (menuId && !rows.length) throw new ApiError(404, 'restaurant_not_found')
   const ceiling = Math.min(p.budget ?? Infinity, f.maxPrice ?? Infinity)
+  if (f.maxSpiceLevel!==undefined && (f.spiceLevel===undefined || f.spiceLevel>f.maxSpiceLevel))
+    throw new ApiError(400,'invalid_spice_range')
   if ((f.minPrice ?? 0) > ceiling) throw new ApiError(400, 'invalid_price_range')
   let fastest: number | null = null
+  const venue=!menuId&&f.name?venueKey(f.name):undefined
+  const exact=venue&&rows.some(r=>venueKey(r.name)===venue)
   const candidates = rows.map(r => {
     const target = address?.city === r.city ? address : null
     if (!target && (p.maxEta || f.sort === 'eta')) throw new ApiError(409, 'delivery_address_required')
-    const match = matches(r.cuisine, f.cuisine) && (menuId || matches(r.name, f.name))
+    const key=venueKey(r.name)
+    const nameMatch=venue===undefined||!!venue&&(exact?key===venue:
+      key.includes(venue)&&(!/\d/.test(venue)||key.match(/\d+/g)?.join(',')===venue.match(/\d+/g)?.join(',')))
+    const match = matches(r.cuisine, f.cuisine) && nameMatch
       && (!f.city || r.city === f.city) && (f.isOpen === undefined || f.isOpen === r.isOpen)
       && (menuId || r.rating >= (f.minRating ?? 0))
     const dishes = !match ? [] : r.dishes.flatMap(d => {
+      // Selection is narrower than permission. Never substitute another allowed category.
+      if (f.dishClass === 'jain' ? d.vegType !== 'veg' || !d.jainFriendly
+        : f.dishClass && d.vegType !== f.dishClass) return []
       if (!compatible(p,d) || !matches(d.name, f.dish) || (menuId && !matches(d.name, f.name))
         || (menuId && d.rating < (f.minRating ?? 0)) || d.pricePaise < (f.minPrice ?? 0)
-        || d.pricePaise > ceiling || (f.spiceLevel !== undefined && f.spiceLevel !== d.spiceLevel)) return []
+        || d.pricePaise > ceiling || (f.spiceLevel !== undefined && (d.spiceLevel < f.spiceLevel || d.spiceLevel > (f.maxSpiceLevel ?? f.spiceLevel)))) return []
       const eta = target ? etaMinutes(r,target,d.prepMinutes,ctx.speed) : null
       if (eta !== null) fastest = Math.min(fastest ?? Infinity, eta)
       if (p.maxEta && eta && eta > p.maxEta) return []
@@ -68,9 +79,10 @@ async function eligible(ctx: Context, user: Identity, f: Filters, menuId?: strin
   // Count before pagination. Only compare ETAs of otherwise eligible dishes.
   const matchedDishCount = candidates.reduce((n,r)=>n+r.dishes.length,0)
   const summary = matchedDishCount ? {matchedDishCount} : {matchedDishCount,noMatch:{
+    ...(f.dishClass && {dishClass:f.dishClass}),
     city: candidates[0]?.restaurant.city ?? city, diet:p.diet!, allergens:p.allergens ?? [],
     budget:Number.isFinite(ceiling)?inr(ceiling):null, maxEta:p.maxEta??null,
-    spiceLevel:f.spiceLevel??null, fastestMinutes:fastest,
+    spiceLevel:f.spiceLevel??null, ...(f.maxSpiceLevel!=null&&{maxSpiceLevel:f.maxSpiceLevel}), fastestMinutes:fastest,
   }}
   return { candidates, summary }
 }

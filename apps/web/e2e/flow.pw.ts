@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
-const artifacts=resolve('../../artifacts/phase9')
+const artifacts=resolve('../../artifacts/phase11b')
 const button=(page:Page,name:string|RegExp)=>page.getByRole('button',{name,exact:typeof name==='string'})
 async function shot(page:Page,file:string){
   await mkdir(artifacts,{recursive:true})
@@ -52,6 +52,108 @@ async function orders(page:Page){
   expect(response.ok()).toBeTruthy()
   return (await response.json()).results
 }
+test('voice draft needs review and explicit send, with independent playback controls',async({page})=>{
+  await page.addInitScript(()=>{
+    class Recognition{
+      onresult?: (event:unknown)=>void
+      onend?:()=>void
+      onstart?:()=>void
+      start(){this.onstart?.()}
+      abort(){}
+      stop(){this.onresult?.({results:[[{transcript:'Recommend a meal'}]]});this.onend?.()}
+    }
+    Object.defineProperty(window,'SpeechRecognition',{value:Recognition,configurable:true})
+    Object.defineProperty(window,'speechSynthesis',{value:{cancel(){},speak(){}}})
+  })
+  await signup(page)
+  let sent=0
+  page.on('request',r=>{if(r.url().endsWith('/api/genie/chat'))sent++})
+  await page.getByLabel('Voice language').selectOption('hi-IN')
+  await button(page,'Dictate').click()
+  await expect(page.getByText('Listening…')).toBeVisible()
+  await button(page,'Stop recording').click()
+  await expect(page.getByLabel('Message Genie')).toHaveValue('Recommend a meal')
+  expect(sent).toBe(0)
+  await chat(page,'Recommend dinner')
+  expect(sent).toBe(1)
+  await expect(page.getByLabel('Voice language')).toHaveValue('hi-IN')
+  await button(page,'Read aloud').click()
+  await button(page,'Stop playback').click()
+  await shot(page,'voice-desktop')
+  await page.setViewportSize({width:390,height:844})
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+  await shot(page,'voice-mobile')
+  // Continue with this isolated voice user. Check re-renders, navigation and stale callbacks.
+  await page.evaluate(()=>{
+    class Speech{
+      continuous=false
+      interimResults=false
+      onstart?:()=>void
+      onresult?:(e:unknown)=>void
+      start(){
+        if(!this.continuous||!this.interimResults)throw Error()
+        this.onstart?.()
+        this.onresult?.({results:[Object.assign([{transcript:'Review'}],{isFinal:false})]})
+      }
+      abort(){setTimeout(()=>this.onresult?.({results:[[{transcript:'confirm'}]]}),50)}
+    }
+    Object.defineProperty(window,'SpeechRecognition',{value:Speech})
+  })
+  await page.setViewportSize({width:1440,height:960})
+  await button(page,'Dictate').click()
+  await page.getByLabel('Message Genie').fill('Draft')
+  await expect(page.getByLabel('Interim transcript')).toHaveValue('Review')
+  await button(page,'Cancel dictation').click()
+  await button(page,'Dictate').click()
+  await button(page,'New chat').click()
+  await expect(button(page,'Dictate')).toBeEnabled()
+  await expect(page.getByLabel('Message Genie')).toHaveValue('')
+  expect(await orders(page)).toHaveLength(0)
+})
+test('voice errors are actionable, sanitized and preserve the draft under served microphone policy',async({page})=>{
+  await page.addInitScript(()=>{
+    class Recognition{
+      onerror?:(event:{error:string,message:string})=>void
+      start(){
+        const error=document.body.dataset.failure!
+        if(error==='NotAllowedError')throw new DOMException('private diagnostic',error)
+        this.onerror?.({error,message:'private diagnostic'})
+      }
+    }
+    Object.defineProperty(window,'SpeechRecognition',{value:Recognition})
+  })
+  await signup(page)
+  const response=await page.reload()
+  expect(response?.ok()).toBeTruthy()
+  expect(response?.headers()['permissions-policy']??'').not.toMatch(/microphone\s*=\s*\(\s*\)/)
+  expect(await page.evaluate(()=>window.isSecureContext &&
+    (document as Document & {featurePolicy:{allowsFeature:(key:string)=>boolean}}).featurePolicy.allowsFeature('microphone'))).toBe(true)
+  let sent=0
+  page.on('request',r=>{if(r.url().endsWith('/api/genie/chat'))sent++})
+  const draft=page.getByLabel('Message Genie')
+  await draft.fill('Review this first')
+  for(const [code,label] of Object.entries({
+    'not-allowed':'Microphone access denied',NotAllowedError:'Microphone access denied',
+    'audio-capture':'No microphone available','no-speech':'No speech detected',
+    network:'Speech service network error','service-not-allowed':'Speech service blocked',
+    'language-not-supported':'Speech language unavailable','private diagnostic':'Dictation stopped',
+  })){
+    await page.evaluate(value=>{document.body.dataset.failure=value},code)
+    await button(page,'Dictate').click()
+    await expect(page.locator('.voice [role=status]')).toContainText(label)
+    await expect(page.locator('.voice')).not.toContainText('private diagnostic')
+    await expect(draft).toHaveValue('Review this first')
+  }
+  expect(sent).toBe(0)
+})
+test('speech recognition unavailable keeps text ordering usable',async({page})=>{
+  await page.addInitScript(()=>{
+    for(const name of ['SpeechRecognition','webkitSpeechRecognition'])Object.defineProperty(window,name,{value:undefined})
+  })
+  await signup(page)
+  await expect(page.getByText(/Voice input unavailable/)).toBeVisible()
+  await expect(page.getByLabel('Message Genie')).toBeEditable()
+})
 test('signup, onboarding, keyboard, secure cookie, settings, logout and login',async({page})=>{
   const {email,password}=await signup(page)
   expect((await page.request.post('/api/cart/items',{data:{dishId:'D9001'}})).status()).toBe(403)
@@ -99,7 +201,13 @@ test('discovery, real menu, mixed cart rejection, ordinary checkout and cancella
   await expect(page.locator('.receipt h3')).toHaveText('PLACED')
   expect(await orders(page)).toHaveLength(1)
   await button(page,'My orders').click()
-  await expect(page.getByRole('dialog').locator('li')).toContainText('PLACED')
+  await expect(page.getByRole('dialog').locator('li').first()).toContainText('PLACED')
+  await expect(page.getByRole('dialog').locator('.upcoming')).toHaveCount(4)
+  await expect(page.getByRole('dialog').locator('.arrival')).toContainText('Demo')
+  await shot(page,'desktop-tracking')
+  await page.setViewportSize({width:390,height:844})
+  await shot(page,'mobile-tracking')
+  await page.setViewportSize({width:1440,height:960})
   page.once('dialog',d=>d.accept())
   await button(page,'Cancel order').click()
   await expect(page.getByRole('dialog').locator('.receipt h3')).toHaveText('CANCELLED')
@@ -118,6 +226,23 @@ test('two separate approvals and no automatic high-value purchase',async({page})
   await final.click()
   await expect(page.locator('.receipt h3')).toHaveText('PLACED')
   expect(await orders(page)).toHaveLength(1)
+})
+test('restores live receipts across refresh, chat changes and a second active order',async({page})=>{
+  await signup(page)
+  for(let i=0;i<2;i++){
+    await button(page,'New chat').click()
+    await chat(page,'Recommend dinner')
+    await page.locator('.food').first().getByRole('button').click()
+    await button(page,'Review order').click()
+    await button(page,/Confirm order/).click()
+    await expect(page.locator('.receipt h3')).toHaveText('PLACED')
+  }
+  await page.reload()
+  await expect(button(page,'Track orders')).toContainText('2 active')
+  await page.locator('.threadList button').first().click()
+  await expect(page.locator('main .receipt')).toBeVisible()
+  await button(page,'Track orders').click()
+  await expect(page.getByRole('dialog').locator('.receipt')).toHaveCount(2)
 })
 test('mobile suggestions, cart drawer, decline, recovery and history',async({page})=>{
   await page.setViewportSize({width:390,height:844})

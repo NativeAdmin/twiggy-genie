@@ -6,6 +6,7 @@ export type Context = {
   channel?: 'WEB' | 'MCP'
   speed: number
   stepMs: number
+  mode?: 'demo'|'realtime'
   now: () => Date
 }
 export type Tx = Prisma.TransactionClient

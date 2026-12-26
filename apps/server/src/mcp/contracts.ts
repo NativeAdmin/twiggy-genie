@@ -8,9 +8,10 @@ const rating = z.number().min(0).max(5)
 const spice = z.int().min(0).max(5)
 const quantity = commerce.update.shape.quantity
 const search = limits.extend({
+  dishClass:commerce.dishClass.optional().describe('Exact requested dish class, within all safety limits. Jain requires vegetarian and Jain-friendly.'),
   city:city.optional(), name:term.optional(), cuisine:term.optional(), dish:term.optional(),
   minPrice:budget.optional(), maxPrice:budget.optional(), minRating:rating.optional(),
-  spiceLevel:spice.optional(), isOpen:z.boolean().optional(), addressId:id.optional(),
+  spiceLevel:spice.optional(), maxSpiceLevel:spice.optional(), isOpen:z.boolean().optional(), addressId:id.optional(),
   sort:commerce.filters.shape.sort, limit:z.int().min(1).max(50).default(20),
   offset:z.int().min(0).max(10000).default(0),
 })
@@ -48,8 +49,8 @@ const dish = z.strictObject({
   allergens, spiceLevel:spice, rating, price:money, prepMinutes:count, etaMinutes, isOpen:z.boolean(),
 })
 const page = z.strictObject({total:count, limit:count, offset:count,matchedDishCount:count,
-  noMatch:z.strictObject({city:text,diet,allergens,budget:money.nullable(),maxEta:etaMinutes,
-    spiceLevel:spice.nullable(),fastestMinutes:etaMinutes}).optional()})
+  noMatch:z.strictObject({city:text,diet,dishClass:commerce.dishClass.optional(),allergens,budget:money.nullable(),maxEta:etaMinutes,
+    spiceLevel:spice.nullable(),maxSpiceLevel:spice.optional(),fastestMinutes:etaMinutes}).optional()})
 const line = z.strictObject({dishId, name:text, quantity, unitPrice:money, subtotal:money})
 const cart = z.strictObject({
   version:count, addressId:id.nullable(), restaurant:restaurant.nullable(),
@@ -64,6 +65,7 @@ const summary = cart.extend({
 })
 const status = z.enum(['PLACED','ACCEPTED','PREPARING','OUT_FOR_DELIVERY','DELIVERED','CANCELLED'])
 const receipt = z.strictObject({
+  simulation:z.strictObject({mode:z.enum(['demo','realtime']),arrival:timestamp}).optional(),
   orderId:id,status,createdAt:timestamp,etaMinutes:count,total:money,
   items:z.array(line.extend({restaurant:text})),
   events:z.array(z.strictObject({status,sequence:count,at:timestamp})),

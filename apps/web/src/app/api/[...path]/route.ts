@@ -29,7 +29,8 @@ async function handler(req:Request,{params}:{params:Promise<{path:string[]}>}){
     const payload=method==='GET'?undefined:await req.text()
     if(payload && payload.length>32768)return error(413,'invalid_input')
     const streaming=path.endsWith('/events')||(path==='genie/chat'&&req.headers.get('accept')==='text/event-stream')
-    const r=await upstream(path+(path==='orders'?'?limit=50':''),method,payload,streaming?
+    // Fetch every dish before intersecting with the restaurant search's matching IDs.
+    const r=await upstream(path+(path==='orders'||path.endsWith('/menu')?'?limit=50':''),method,payload,streaming?
       {signal:req.signal,cursor:req.headers.get('last-event-id')}:undefined)
     if(streaming&&r.ok&&r.headers.get('content-type')?.startsWith('text/event-stream'))
       return new NextResponse(r.body,{headers:{'Content-Type':'text/event-stream','Cache-Control':'private, no-store, no-transform','X-Accel-Buffering':'no'}})

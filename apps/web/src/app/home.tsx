@@ -3,9 +3,10 @@ import {useEffect,useRef,useState} from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import {ArrowUp,ArrowUpRight,ChevronDown,Flame,History,Leaf,LoaderCircle,MapPin,Menu as Bars,MessageCircle,Plus,ReceiptText,RefreshCw,Settings2,ShoppingBag,X,Clock,Wallet} from 'lucide-react'
 import {Brand,Bowl,Mark} from './brand'
+import {Voice} from './voice'
 import {api,Problem,explain,when,type Profile,type Address,type Thread,type Turn,type Order,type Cart,type Menu} from './api'
 import {Settings,type Save} from './settings'
-import {chat} from './streams'
+import {chat,watch} from './streams'
 import {Basket,Message,Receipt} from './cards'
 
 const ideas=[
@@ -26,6 +27,9 @@ export default function Home(){
   const [threads,list]=useState<Thread[]>([]),[cid,select]=useState(''),[turns,display]=useState<Turn[]>([])
   const [orders,track]=useState<Order[]>([]),[thinking,think]=useState(false)
   const [progress,report]=useState(''),[limits,focusLimits]=useState(false)
+  const [offline,disconnect]=useState(false)
+  const active=orders.filter(o=>!['DELIVERED','CANCELLED'].includes(o.status))
+  const liveIds=active.slice(0,3).map(o=>o.id).join(',')
   const lock=useRef(false), input=useRef<HTMLTextAreaElement>(null),bottom=useRef<HTMLDivElement>(null)
   const history=async()=>list((await api<{conversations:Thread[]}>('genie/conversations')).conversations)
   const refresh=async()=>track((await api<{results:Order[]}>('orders')).results)
@@ -38,8 +42,22 @@ export default function Home(){
       try{set(await snapshot());await refresh()}catch{set(undefined)}
     }).finally(()=>{lock.current=false;wait(false);think(false)})
   }
-  useEffect(()=>{run(async()=>{const [initial]=await Promise.all([snapshot(),history()]);set(initial)})},[])
+  useEffect(()=>{run(async()=>{const [initial]=await Promise.all([snapshot(),history(),refresh()]);set(initial)})},[])
   useEffect(()=>{bottom.current?.scrollIntoView({block:'end'})},[turns,thinking,progress])
+  useEffect(()=>{
+    disconnect(false)
+    const subscriptions=active.slice(0,3).map(o=>watch(o.id!,o.events.at(-1)?.sequence??0,e=>{
+      track(all=>all.map(v=>v.id===o.id&&e.sequence>(v.events.at(-1)?.sequence??0)?
+        {...v,status:e.status,events:[...v.events,e]}:v))
+    },()=>disconnect(true)))
+    return ()=>subscriptions.forEach(close=>close())
+  },[liveIds])
+  const poll=active.length>3||offline
+  useEffect(()=>{
+    if(!poll)return
+    const timer=setInterval(()=>{void refresh().catch(()=>disconnect(true))},15000)
+    return ()=>clearInterval(timer)
+  },[poll])
   if(!data)return <main className="loading"><Brand/>{error?<><p role="alert">{error}</p><button className="secondary" onClick={()=>location.reload()}>Reconnect</button></>:<LoaderCircle className="animate-spin"/>}</main>
   const {profile,cart,addresses}=data
   const setup=!profile.city||!profile.diet||!addresses.length
@@ -59,9 +77,9 @@ export default function Home(){
     select(t.id);display([]);review(false);write('');show(null);await history();input.current?.focus()
   })
   const open=(id:string)=>run(async()=>{
-    const m=await api<{messages:{role:string,content:string}[]}>('genie/conversations/'+id+'/messages')
+    const [m,initial]=await Promise.all([api<{messages:{role:string,content:string}[]}>('genie/conversations/'+id+'/messages'),snapshot(),refresh()])
     select(id);display(m.messages.map(v=>({role:v.role,message:v.content})));write('');review(false);show(null)
-    set(await snapshot())
+    set(initial)
   })
   const send=(raw:string):void=>{
     const message=raw.trim()
@@ -78,23 +96,29 @@ export default function Home(){
       select(turn.conversationId!)
       display(prev=>[...prev,turn])
       if(turn.error)warn(turn.error.startsWith('provider_')?turn.message:explain(new Problem(turn.error)))
-      const [fresh]=await Promise.all([api<Cart>('cart'),history()])
-      set(prev=>prev?{...prev,cart:fresh}:prev)
-      review(!!turn.preview&&turn.preview.version===fresh.version)
-      if(turn.error==='outcome_unknown')await refresh()
+      const dirty=turn.preview||turn.receipt||turn.error||turn.trace?.some(e=>e.tool==='add_to_cart')
+      const [fresh]=await Promise.all([dirty?api<Cart>('cart'):undefined,
+        turn.receipt||turn.error==='outcome_unknown'?refresh():undefined,
+        !cid||!turns.length?history():undefined])
+      if(fresh){
+        set(prev=>prev?{...prev,cart:fresh}:prev)
+        review(!!turn.preview&&turn.preview.version===fresh.version)
+      }
     })
   }
-  const openMenu=(id:string)=>run(async()=>{
+  const openMenu=(id:string,matchingIds:string[])=>run(async()=>{
     const menu=await api<Menu>('restaurants/'+id+'/menu')
-    review(false);display(prev=>[...prev,{menu,message:''}])
+    menu.results=menu.results.filter(d=>matchingIds.includes(d.id))
+    review(false);display(prev=>[...prev,{menu,message:menu.results.length?'':'No matching dishes are currently available.'}])
   })
   const seeOrders=()=>run(async()=>{await refresh();show('Orders')})
   const navigation=<nav className="stack">
     <button className="newChat" onClick={start}><Plus/>New chat</button>
+    <button onClick={()=>send('Find restaurants')}><MapPin/>Explore restaurants</button>
     <button onClick={seeOrders}><ReceiptText/>My orders</button>
     <h5><History/>Recent chats</h5>
     <div className="threadList">{threads.length?threads.map(t=>
-      <button key={t.id} onClick={()=>open(t.id)} aria-current={cid===t.id?'page':undefined}><MessageCircle/><span>{when(t.updatedAt)}<small>Chat · {t.id.slice(-5)}</small></span></button>):
+      <button key={t.id} onClick={()=>open(t.id)} aria-current={cid===t.id?'page':undefined}><MessageCircle/><span>{t.title||'New conversation'}<small>{when(t.updatedAt)}</small></span></button>):
       <p>Your conversations will appear here.</p>}</div>
     <button onClick={()=>show('Account')}><Settings2/>Preferences</button>
   </nav>
@@ -105,6 +129,7 @@ export default function Home(){
       <button className="hamburger" aria-label="Open chats" onClick={()=>show('Chats')}><Bars/></button>
       <Brand/>
       <button className="location" onClick={()=>show('Account')}><MapPin/><span>{address?.label??'Location'} · {address?.city??profile.city}</span><ChevronDown/></button>
+      <button className="trackLink" data-active={active.length>0} aria-label="Track orders" onClick={seeOrders}><ReceiptText/><span>{active.length?active.length+' active':'Orders'}</span></button>
       <button className="mobileCart" onClick={()=>show('Your cart')} aria-label={'Open cart, '+count+' items'}><ShoppingBag/><span className="count">{count}</span></button>
       <button className="avatar" aria-label="Account settings" onClick={()=>show('Account')}>{(profile.displayName||'You').slice(0,1).toUpperCase()}</button>
     </header>
@@ -119,10 +144,13 @@ export default function Home(){
             <div className="ideas">{ideas.map(({Icon,title,note,prompt})=><button key={title} onClick={()=>{write(prompt);input.current?.focus()}}>
               <span className="tile"><Icon/></span><span><b>{title}</b><small>{note}</small></span><ArrowUpRight/></button>)}</div>
           </div>:<div className="conversation">
-            {turns.map((t,i)=><div key={i} className={t.role==='USER'?'user':'genie'}>
+            {turns.map((t,i)=>{
+              const id=t.receipt?.orderId??(t.role==='ASSISTANT'?/^Order ([\w-]+) is /.exec(t.message)?.[1]:undefined)
+              const current=id?orders.find(o=>o.id===id):undefined
+              return <div key={i} className={t.role==='USER'?'user':'genie'}>
               {t.role!=='USER'&&<Mark/>}
-              <Message turn={t} active={pending&&i===turns.length-1} send={send} mutate={mutate} openMenu={openMenu}/>
-            </div>)}
+              <Message turn={current?{...t,receipt:current}:t} active={pending&&i===turns.length-1} send={send} mutate={mutate} openMenu={openMenu}/>
+            </div>})}
             {thinking&&<p className="flex gap-2 items-center"><LoaderCircle className="animate-spin"/> {progress||"Genie is working…"}</p>}
             <div ref={bottom}/>
           </div>}
@@ -130,7 +158,9 @@ export default function Home(){
         <div className="composer">
           {!modal&&alert}
           {busy&&!thinking&&<small role="status">Updating…</small>}
-          <form onSubmit={e=>{e.preventDefault();send(draft)}}>
+            <Voice disabled={busy||!!modal} reply={turns.slice().reverse().find(t=>t.role!=='USER'&&t.message)?.message??''}
+              append={text=>{write(old=>(old+' '+text).trim().slice(0,1200));input.current?.focus()}}/>
+            <form onSubmit={e=>{e.preventDefault();send(draft)}}>
             <textarea ref={input} aria-label="Message Genie" value={draft} maxLength={1200} rows={1}
               onChange={e=>write(e.target.value)} placeholder="What sounds good today?"
               onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();send(draft)}}}/>
@@ -154,8 +184,9 @@ export default function Home(){
             {modal==='Chats'&&navigation}
             {modal==='Orders'&&<div className="stack">
               <button className="secondary" onClick={seeOrders}><RefreshCw/>Refresh orders</button>
-              {!orders.length&&<p>No orders yet.</p>}
-              {orders.map(o=><Receipt key={o.id} order={o} cancel={id=>run(async()=>{await api('orders/'+id+'/cancel','POST');await refresh()})}/>)}
+              {offline&&<p role="status">Live connection interrupted. Checking every 15 seconds.</p>}
+              {!orders.length?<p>No orders yet. Confirm a checkout to start tracking.</p>:<h4>{active.length} active · {orders.length} recent {orders.length===1?'order':'orders'}</h4>}
+              {[...active,...orders.filter(o=>!active.includes(o))].map(o=><Receipt key={o.id} order={o} cancel={id=>run(async()=>{await api('orders/'+id+'/cancel','POST');await refresh()})}/>)}
             </div>}
           </fieldset>
           {busy&&<p role="status">Updating…</p>}
