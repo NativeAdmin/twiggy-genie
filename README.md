@@ -2,6 +2,8 @@
 
 Twiggy Genie is a solo project for India AI Open Round 2, AI Engineer (Build). The goal is to help people find food, review a cart, confirm an order and follow its simulated delivery in conversation.
 
+See the [deployment checklist](docs/DEPLOYMENT.md) for separate Railway and Vercel builds, production-only safeguards and verification commands. Hosting has not been activated.
+
 ## Development status
 
 The repository includes dataset validation, a transactional catalog loader, PostgreSQL migrations and an Express API for identity, profiles, addresses, restaurant discovery, carts and simulated orders. The Next.js web app supports conversational discovery, cart editing, approval, streaming responses, meal memory and live simulated tracking. A stateless MCP server and typed SDK client are available locally. The backend includes an authenticated Genie conversation API. Public deployment is pending.

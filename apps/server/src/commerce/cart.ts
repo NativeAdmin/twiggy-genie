@@ -262,5 +262,6 @@ export async function placeOrder(ctx: Context, user: Identity, confirmationId: s
     return readOrder(tx,user,placed.id)
   })
   if (result instanceof ApiError) throw result
+  if ('id' in result) ctx.wakeOrders?.()
   return result
 }

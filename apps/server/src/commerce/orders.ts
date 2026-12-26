@@ -104,12 +104,29 @@ export async function tick(ctx: Context) {
 }
 
 export function startSimulator(ctx: Context, onError: () => void) {
+  // The database holds all deadlines. An empty queue must let Neon suspend.
   let running: Promise<void> | undefined
-  const run = () => {
-    if (!running) running = tick(ctx).catch(onError).finally(() => { running = undefined })
+  let timer: NodeJS.Timeout | undefined
+  let stopped=false, again=false
+  async function scan(){
+    await tick(ctx)
+    const next=await ctx.db.order.findFirst({
+      where:{nextDueAt:{not:null}},orderBy:{nextDueAt:'asc'},select:{nextDueAt:true},
+    })
+    if(next?.nextDueAt)queue(Math.max(100,next.nextDueAt.getTime()-ctx.now().getTime()))
   }
-  const timer = setInterval(run, 1000)
-  timer.unref()
-  run()
-  return async () => { clearInterval(timer); await running }
+  function queue(ms:number){
+    if(!stopped) timer=setTimeout(wake,Math.min(ms,2147483647)).unref()
+  }
+  function wake(){
+    if(stopped)return
+    clearTimeout(timer)
+    if(running){again=true;return}
+    running=scan().catch(()=>{onError();queue(5000)}).finally(()=>{
+      running=undefined
+      if(again){again=false;wake()}
+    })
+  }
+  wake()
+  return {wake,async stop(){stopped=true;clearTimeout(timer);await running}}
 }

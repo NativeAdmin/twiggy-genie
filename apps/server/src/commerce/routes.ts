@@ -59,6 +59,8 @@ export function commerceRoutes(ctx: Context, key: Uint8Array) {
     const user=await auth.resolve(req.headers.authorization)
     if(!await ctx.db.order.findFirst({where:{id,userId:user.id},select:{id:true}}))
       throw new ApiError(404,'order_not_found')
+    // A subscription can reach the new replica before the old one has drained.
+    ctx.wakeOrders?.()
     const closed=new AbortController()
     res.once('close',()=>closed.abort())
     const send=stream(res)

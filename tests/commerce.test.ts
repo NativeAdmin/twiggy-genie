@@ -1,4 +1,4 @@
-import { schedule } from '../apps/server/src/commerce/orders.js'
+import { schedule, startSimulator } from '../apps/server/src/commerce/orders.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { beforeAll, afterAll, expect, it, vi } from 'vitest'
 import request from 'supertest'
@@ -520,3 +520,24 @@ it('keeps hostile display text inert and outside discovery, menus and receipts',
     expect((await db.restaurant.findUniqueOrThrow({where:{id:'R901'}})).description).toBe(hostile)
   } finally {await db.restaurant.update({where:{id:'R901'},data:{description:base.description}})}
 })
+
+it('wakes the scheduler after commit and catches up without status reads',async()=>{
+  const {a,token}=await prepared()
+  const error=vi.fn()
+  const simulator=startSimulator(ctx,error)
+  const wake=vi.fn(simulator.wake)
+  ctx.wakeOrders=wake
+  try{
+    const order=(await a.place(token).expect(201)).body
+    expect(wake).toHaveBeenCalledTimes(1)
+    time+=60000
+    simulator.wake()
+    await vi.waitFor(async()=>{
+      expect(await db.orderStatusEvent.count({where:{orderId:order.id}})).toBe(5)
+    },{timeout:5000})
+    expect(error).not.toHaveBeenCalled()
+  }finally{
+    delete ctx.wakeOrders
+    await simulator.stop()
+  }
+},10000)

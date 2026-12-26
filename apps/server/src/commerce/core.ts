@@ -4,6 +4,7 @@ import { ApiError, owner, type Identity } from '../auth/identity.js'
 export type Context = {
   db: PrismaClient
   channel?: 'WEB' | 'MCP'
+  wakeOrders?: () => void
   speed: number
   stepMs: number
   mode?: 'demo'|'realtime'

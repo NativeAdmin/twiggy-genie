@@ -8,7 +8,7 @@ import type { Settings } from './config.js'
 import type { Context } from './commerce/core.js'
 
 // Same composition for the process entry point and isolated HTTP checks.
-export function application(config: Pick<Settings,'CORS_ORIGINS'|'JSON_LIMIT_BYTES'|'MCP_HOSTS'>,
+export function application(config: Partial<Pick<Settings,'NODE_ENV'>> & Pick<Settings,'CORS_ORIGINS'|'JSON_LIMIT_BYTES'|'MCP_HOSTS'>,
   ctx:Context,key:Uint8Array,probe:()=>Promise<boolean>,write=log,planner?:Planner) {
   const api = identityRoutes(ctx.db,key)
   api.use('/genie',agentRoutes(ctx.db,key,ctx.now,planner))

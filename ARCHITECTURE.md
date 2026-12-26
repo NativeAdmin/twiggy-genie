@@ -261,6 +261,8 @@ Meal memory uses the existing per-owner UserPreference key `meal-history` for an
 
 ## Data, evaluation and deployment
 
+The [deployment checklist](docs/DEPLOYMENT.md) describes the initial release gate. Production uses a separate Neon endpoint, database and schema with a restricted login. The adapter selects the schema explicitly. The server never runs migrations. Production readiness includes catalog counts. A single worker reads persisted deadlines on startup and wakes after committed placement and tracking subscriptions. An empty queue leaves no polling timer, allowing idle compute to suspend. Public proxy headers and cold starts still require hosted verification.
+
 1. An authorized operator obtains the archive privately and checks SHA-256 against the recorded local baseline. Investigate differences. Extract only allowlisted regular files to a fresh directory, reject traversal and unexpected entries, verify bytes and copy unchanged to ignored `data/official/`. Keep the source URL in private configuration.
 2. Validate both formats and references before writing. Seed restaurants and dishes by stable IDs with repeatable transactional upserts from a trusted operator environment into the approved Neon target. Check counts and source version. Exclude data from Git, images, public assets and CI artifacts. Confirm permitted hosted use. No runtime ZIP download. Keep intents and scoring keys off deployed services.
 3. Use synthetic fixtures in GitHub Actions with an isolated PostgreSQL target. Run lint, typecheck, Vitest, Supertest, SDK interoperability, build and Playwright. Run evaluation privately against an isolated deployment. Only sanitized aggregates leave the runner.

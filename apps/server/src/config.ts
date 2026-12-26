@@ -31,7 +31,18 @@ const config = z.object({
 export function settings(env: NodeJS.ProcessEnv) {
   const result = config.safeParse(env)
   if (!result.success) throw new Error('Invalid environment configuration')
-  return result.data
+  const cfg = result.data
+  if (env.RAILWAY_ENVIRONMENT_ID && cfg.NODE_ENV !== 'production') throw new Error('Invalid service mode')
+  if (cfg.NODE_ENV === 'production') {
+    const db = productionTarget(cfg.DATABASE_URL,env)
+    const hosts = cfg.MCP_HOSTS.filter(v=>v!=='127.0.0.1')
+    if (!env.PORT || !env.GEMINI_API_KEY?.trim() || (env.GENIE_MODEL && env.GENIE_MODEL !== 'gemini-3.5-flash-lite')
+      || db.user !== 'twiggy_runtime' || env.RELEASE_DATABASE_URL || env.DEV_DATABASE_HOST
+      || cfg.CORS_ORIGINS.length!==1 || !/^https:\/\/[a-z0-9.-]+\.[a-z]+$/.test(cfg.CORS_ORIGINS[0]!)
+      || hosts.length!==1 || !/^[a-z0-9.-]+\.[a-z]+$/.test(hosts[0]!) || !cfg.MCP_HOSTS.includes('127.0.0.1'))
+      throw new Error('Invalid production configuration')
+  }
+  return cfg
 }
 
 export type Settings = ReturnType<typeof settings>
@@ -55,5 +66,16 @@ export function developmentTarget(env: NodeJS.ProcessEnv) {
     || db.host.includes('-pooler.') || /(^|[-_.])prod(uction)?([-_.]|$)/i.test(db.database + '.' + db.host)) {
     throw new Error('Development target rejected')
   }
+  return db
+}
+
+// One direct Neon endpoint, a dedicated database and a bounded application pool.
+export function productionTarget(value: string, env:NodeJS.ProcessEnv) {
+  if (!database.safeParse(value).success) throw new Error('Invalid production database configuration')
+  const db=connection(value)
+  if (!/^ep-[a-z0-9-]+\.[a-z0-9.-]+\.neon\.tech$/.test(db.host)
+    || db.host.includes('-pooler.') || db.host!==env.PROD_DATABASE_HOST
+    || db.database!=='twiggy_prod' || db.database!==env.PROD_DATABASE_NAME)
+    throw new Error('Production target rejected')
   return db
 }
