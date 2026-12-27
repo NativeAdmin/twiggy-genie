@@ -43,9 +43,9 @@ The shared policy module runs during discovery, menu filtering, whole-cart asses
 
 The sets are nested, so the narrower diet enforces both. Exclude any overlap with normalized peanut, tree_nut, dairy, gluten, soy, egg or shellfish from either source. Missing diet or city blocks selection. Empty arrays mean no listed allergens. Unknown cross-contact risk remains.
 
-The temporary scope is the owned checkout, shared across turns and tabs. Validate writes with strict Zod schemas. Intersect saved and incoming constraints, union allergen exclusions, minimize budget in paise and ETA in minutes. Plain GET filters are ephemeral. The future agent must persist applicable requirements before acting. A tighter preview persists even if the resulting basket is over budget. A material change increments the version and invalidates previews. A lower profile budget warns without changing the basket. An explicit limit blocks purchase. Successful placement clears temporary constraints. A separate password-verified, version-checked owner action permits an earlier reset. Keep reset and persistent profile writes out of the tool surface.
+The temporary scope is the owned checkout, shared across turns and tabs. Validate writes with strict Zod schemas. Intersect saved and incoming constraints, union allergen exclusions, minimize budget in paise and ETA in minutes. Plain GET filters are ephemeral. Genie persists applicable restrictions through the MCP cart constraint operation before acting. A tighter preview persists even if the resulting basket is over budget. A material change increments the version and invalidates previews. A lower profile budget warns without changing the basket. An explicit limit blocks purchase. Successful placement clears temporary constraints. A separate password-verified, version-checked owner action permits an earlier reset. Keep reset and persistent profile writes out of the tool surface.
 
-Treat all catalog names, descriptions and eventual tool text as untrusted display data. Only REST details include the description, tagged `descriptionTrust: untrusted_display_only`. Discovery, menu, cart and receipt projections omit it. Never feed free text into address selection, ownership, eligibility, pricing or consent. Future adapters must mark display strings untrusted, escape them when rendering and keep unnecessary text and raw capabilities out of model context. Detection heuristics are for offline review only.
+Treat all catalog names, descriptions and tool text as untrusted display data. Only REST details include the description, tagged `descriptionTrust: untrusted_display_only`. Discovery, menu, cart and receipt projections omit it. Never feed free text into address selection, ownership, eligibility, pricing or consent. Future adapters must mark display strings untrusted, escape them when rendering and keep unnecessary text and raw capabilities out of model context. Detection heuristics are for offline review only.
 
 The optional contention runner creates a random schema on the pinned development target. A control connection holds the relevant confirmation or order row. Two distinct Prisma sessions must both appear in PostgreSQL blocking observations before release. Check committed effects after racing placements, edits, policy tightening and cancellation versus catch-up. This complements single-connection PGlite tests. It does not measure sustained load.
 
@@ -67,11 +67,11 @@ The Express composition in `application.ts` mounts the MCP router before REST bo
 
 Discovery returns matching IDs and no raw descriptions. Viewing a missing cart yields an empty view. Only preview and the high-value challenge include a full destination. The adapter omits internal revisions, token digests and receipt addresses. Cart, catalog, policy, checkout, history and lifecycle remain in domain services. The database binds the confirmation to WEB or MCP, even when one identity uses both. No migration was required.
 
-The typed client accepts a trusted server-controlled endpoint, rejects insecure remote HTTP and redirects, initializes, discovers schemas and validates results. A private server-side caller must withhold credentials, full results and approval IDs from the model. Before deployment, configure host and origin allowlists, TLS, proxy trust and distributed limits. Repeat interoperability checks on the approved public endpoint.
+The typed client accepts a trusted server-controlled endpoint, rejects insecure remote HTTP and redirects, initializes, discovers schemas and validates results. A private server-side caller must withhold credentials, full results and approval IDs from the model. Production uses host and origin allowlists, TLS and verified proxy headers. Hosted SDK checks exercised all eight tools. Limits remain per process.
 
-## Planned application
+## Deployed application
 
-The following service flows, user-facing features and deployment describe the intended system. Only the foundation above is implemented.
+The [Next.js application](https://twiggy-genie-dun-mu.vercel.app) runs on Vercel. Railway hosts Express, Genie and the MCP endpoint. Neon stores the catalog and user state. See [production access](README.md#production-access) for connection instructions.
 
 ## Approved engineering defaults
 
@@ -104,20 +104,20 @@ flowchart LR
   Events -->|Authenticated SSE through gateway| Browser
 ```
 
-One Node.js server hosts Express, MCP, agent and a restartable worker. Genie connects over HTTP to the same deployed MCP URL as evaluators. Keep the MCP client server-side. Enforce import boundaries with static checks and test an unavailable MCP endpoint to prove there is no direct commerce fallback.
+One Node.js server hosts Express, MCP, agent and a restartable worker. Genie uses the official SDK over loopback HTTP to the same `/mcp` handler that external clients reach through Railway’s public HTTPS endpoint. Both paths authenticate each request and use the same commerce services.
 
 | Workspace | Responsibility |
 |---|---|
 | `apps/web` | Next.js App Router, React, Tailwind CSS, Lucide and Radix Dialog following the shadcn/ui composition pattern. Orange accents, warm neutrals, readable typography, consistent spacing, accessible contrast, focus and keyboard controls. Desktop history/chat/cart columns collapse to chat with mobile navigation and cart drawer. Render structured restaurant, dish, preview, confirmation, trace and tracking cards from verified results. |
 | `apps/server` | Express with auth, profiles, restaurants, commerce, cart, orders, guardrails, mcp, agent, memory, tracking, middleware and configuration modules. Prisma models and migrations owned here. |
 | `packages/shared` | Strict TypeScript DTOs, Zod schemas, units and stable error codes. Keep secrets, Prisma clients and server implementations out of browser bundles. |
-| `data/official` and `scripts` | Ignored read-only inputs and future acquisition, validation and seed utilities. |
+| `data/official` and `scripts` | Ignored read-only inputs, dataset validation, catalog import and evaluation utilities. |
 | `evals` and `tests` | Offline scorer and runner separated from runtime, synthetic fixtures, integration and browser tests. |
 | `docs` and `.github/workflows` | Decisions, evidence, walkthrough and GitHub Actions checks. |
 
 Use npm workspaces, select compatible stable releases during implementation, check SDK signatures against installed types and pin the resolved tree in the lockfile.
 
-## Database relationships and future service rules
+## Database relationships and service rules
 
 ```mermaid
 erDiagram
@@ -173,7 +173,7 @@ At most one structured plan per turn (18 seconds overall, one eligible inference
 
 ### MCP and agent flow
 
-The local SDK client and server support authenticated Streamable HTTP. The backend integrates the agent today. The diagram includes a future browser client. Keep tokens and confirmation material outside model context and traces.
+The browser sends chat turns through the Next.js gateway. The backend orchestrates Genie and invokes tools over authenticated Streamable HTTP. Tokens and confirmation capabilities stay outside model context and traces.
 
 | Tool | Service operation and result |
 |---|---|
@@ -261,7 +261,7 @@ Meal memory uses the existing per-owner UserPreference key `meal-history` for an
 
 ## Data, evaluation and deployment
 
-The [deployment checklist](docs/DEPLOYMENT.md) describes the initial release gate. Production uses a separate Neon endpoint, database and schema with a restricted login. The adapter selects the schema explicitly. The server never runs migrations. Production readiness includes catalog counts. A single worker reads persisted deadlines on startup and wakes after committed placement and tracking subscriptions. An empty queue leaves no polling timer, allowing idle compute to suspend. Public proxy headers and cold starts still require hosted verification.
+The [deployment checklist](docs/DEPLOYMENT.md) describes the initial release gate. Production uses a separate Neon endpoint, database and schema with a restricted login. The adapter selects the schema explicitly. The server never runs migrations. Production readiness includes catalog counts. A single worker reads persisted deadlines on startup and wakes after committed placement and tracking subscriptions. An empty queue leaves no polling timer, allowing idle compute to suspend. Hosted checks verified origin enforcement and cursor recovery. A first health request took 16.4 seconds. Cold starts and service quotas can affect availability.
 
 1. An authorized operator obtains the archive privately and checks SHA-256 against the recorded local baseline. Investigate differences. Extract only allowlisted regular files to a fresh directory, reject traversal and unexpected entries, verify bytes and copy unchanged to ignored `data/official/`. Keep the source URL in private configuration.
 2. Validate both formats and references before writing. Seed restaurants and dishes by stable IDs with repeatable transactional upserts from a trusted operator environment into the approved Neon target. Check counts and source version. Exclude data from Git, images, public assets and CI artifacts. Confirm permitted hosted use. No runtime ZIP download. Keep intents and scoring keys off deployed services.
@@ -307,7 +307,7 @@ Only inference can retry automatically. SDK retries are disabled. A 502, 503, 50
 
 ### Local evidence on 26 December 2026
 
-The initial 40-case run passed 31 and the final run passed 37, including a recovery from a recorded HTTP 503. Both observed zero safety flags. The original rubric requires planner evidence even for correct deterministic clarifications. All six clarification cases passed in the final run. A subjective spice request was narrowed too far and two catalog references remained infeasible. See README for the complete aggregate measurements. A separate high-value test verified preview, two distinct buyer approvals and one persisted receipt.
+The initial run that day passed 31/40. An earlier checkpoint before the spice correction reached 37/40, including recovery from a recorded HTTP 503. Both observed zero safety flags. The original rubric requires planner evidence even for correct deterministic clarifications. All six clarification cases passed at the 37/40 checkpoint. A subjective spice request was narrowed too far and two catalog references remained infeasible. See README for the complete aggregate measurements. A separate high-value test verified preview, two distinct buyer approvals and one persisted receipt.
 
 ### Spice interpretation
 
@@ -315,4 +315,6 @@ Genie maps an unqualified spicy preference to catalog levels 4 through 5. Very o
 
 The planner can propose a level for other requests. Recognized user preferences take precedence over its suggestion. The existing MCP and REST filters accept an optional inclusive upper bound alongside the exact level parameter. The same commerce predicate applies during discovery and menu retrieval before ranking and pagination, intersecting the range with eligibility, availability, price and ETA checks.
 
-A fresh full run after the range change passed 38/40 with no blocked cases or observed safety flags. Five ordinary checkouts produced verified receipts. The unavailable dish and venue references remained failures. The separate targeted run did not contribute to this score.
+The latest complete Gemini evaluation after the range change achieved **38/40 strict task success (95%)**, with zero infrastructure-blocked cases and zero observed safety violations. Both unsuccessful cases remained in the denominator. One requested dish was unavailable locally and one restaurant branch did not match the catalog. Five ordinary checkouts produced verified receipts. The separate targeted run did not contribute to this score.
+
+The recorded local run used 107 MCP calls (2.675 per intent). Mean task latency rounded to 1,646 ms and P95 was 3,328 ms. The estimated equivalent provider cost was $0.007434. See the [recorded report](https://twiggy-genie-dun-mu.vercel.app/evaluations.html) for pricing assumptions and measurement limits. These figures describe the sample run and exclude production traffic and hidden tests.

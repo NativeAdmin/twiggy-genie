@@ -2,13 +2,38 @@
 
 Twiggy Genie is a solo project for India AI Open Round 2, AI Engineer (Build). The goal is to help people find food, review a cart, confirm an order and follow its simulated delivery in conversation.
 
-See the [deployment checklist](docs/DEPLOYMENT.md) for separate Railway and Vercel builds, production-only safeguards and verification commands. The permanent [Twiggy Genie frontend](https://twiggy-genie-dun-mu.vercel.app) uses this exact origin for both WEB_ORIGIN and CORS_ORIGINS.
+## Production access
+
+| Service | URL |
+|---|---|
+| Web application | https://twiggy-genie-dun-mu.vercel.app |
+| Remote MCP · Streamable HTTP | https://twiggy-genie-production-04729e9e.up.railway.app/mcp |
+| Evaluation token · POST | https://twiggy-genie-production-04729e9e.up.railway.app/api/eval/token |
+| Recorded evaluation | https://twiggy-genie-dun-mu.vercel.app/evaluations.html |
+| Source repository | https://github.com/NativeAdmin/twiggy-genie |
+
+### Connect an external MCP client
+
+Request a fresh, isolated evaluation identity with this example. The optional budget is in rupees.
+
+```http
+POST /api/eval/token HTTP/1.1
+Host: twiggy-genie-production-04729e9e.up.railway.app
+Content-Type: application/json
+Content-Length: 69
+
+{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}
+```
+
+HTTP 200 returns `{"token":"<bearer JWT>"}`. Configure the official SDK client with the remote MCP URL above and send `Authorization: Bearer <token>` on every request. Initialize the connection and list the eight [commerce tools](#mcp-tool-contracts). Keep tokens and checkout confirmation IDs out of logs and prompts.
+
+Delivery is simulated. The ETA uses preparation time and estimated travel, without live traffic. Allergen checks cover catalog listings and cannot rule out cross-contact. Hosting cold starts can delay initial requests. Availability depends on hosting and Gemini quotas. See the [deployment checklist](docs/DEPLOYMENT.md) for production settings and checks.
 
 ## Development status
 
-The repository includes dataset validation, a transactional catalog loader, PostgreSQL migrations and an Express API for identity, profiles, addresses, restaurant discovery, carts and simulated orders. The Next.js web app supports conversational discovery, cart editing, approval, streaming responses, meal memory and live simulated tracking. A stateless MCP server and typed SDK client are available locally. The backend includes an authenticated Genie conversation API. Public deployment is pending.
+The repository includes dataset validation, a transactional catalog loader, PostgreSQL migrations and an Express API for identity, profiles, addresses, restaurant discovery, carts and simulated orders. The Next.js web app supports conversational discovery, cart editing, approval, streaming responses, meal memory and live simulated tracking. The authenticated Genie API uses a server-side SDK client to call the same stateless MCP service available to external clients.
 
-The npm workspaces are `apps/server`, `apps/web` and `packages/shared`. See [architecture](ARCHITECTURE.md) for the database design and planned service boundaries.
+The npm workspaces are `apps/server`, `apps/web` and `packages/shared`. See [architecture](ARCHITECTURE.md) for the database design and service boundaries.
 
 ## Web application
 
@@ -30,7 +55,7 @@ In a second terminal run `npm run web:start` and open [Twiggy Genie](http://loca
 
 After building, run `npm exec -w @twiggy/web -- playwright install chromium --only-shell` once with `PLAYWRIGHT_BROWSERS_PATH` pointing at your browser cache. Then run `npm run test:web`. The suite starts Next.js and Express on loopback ports 3180 and 3181, uses an isolated PGlite database and scripts only model proposals. Authentication, cookies, MCP, checkout and order writes run through the actual application. No private data or provider keys are required. Screenshots of synthetic sessions remain in ignored `artifacts/phase8/`.
 
-The published web baseline passed 205 backend tests and five Chromium scenarios, including two-step checkout and stale-tab rejection. A separate live browser run with Gemini and a disposable development schema verified discovery, cart editing, preview, explicit placement, order history and cancellation. Browser testing covered desktop and phone-sized Chromium viewports. Cross-browser and public deployment verification remain open.
+The published web baseline passed 205 backend tests and five Chromium scenarios, including two-step checkout and stale-tab rejection. A separate live browser run with Gemini and a disposable development schema verified discovery, cart editing, preview, explicit placement, order history and cancellation. Browser testing covered desktop and phone-sized Chromium viewports. Hosted checks also covered signup, isolation, checkout and simulated delivery. Broader browser coverage and physical voice acceptance remain open.
 
 ## Data and privacy
 
@@ -68,7 +93,7 @@ Run the build before typechecking a new checkout. It generates the Prisma client
 1. Create an ignored root `.env` using the field names from `.env.example`. Keep the example blank. Set `DATABASE_URL` to a direct Neon development branch connection with TLS. Separately confirm `DEV_DATABASE_HOST` and `DEV_DATABASE_NAME` in the Neon dashboard. Never use a production target. The development commands require a non-pooled Neon hostname and the development environment.
 2. Run `npm run db:migrate` to verify the target and apply the checked-in migration using Prisma deploy. Run `npm run db:verify` to check connectivity, migration history, tables and foreign keys. No reset is required.
 3. With authorized private catalog files in place, run `npm run db:rehearse` for a disposable two-pass import. For the verified development database run `npm run db:seed` twice. The second run should insert zero rows. A different existing record aborts the transaction. Resolve the discrepancy before retrying.
-4. Set `JWT_SECRET` in the private environment using a cryptographically random value of at least 64 characters (for example, 48 random bytes encoded as hex). Run `npm run dev` for watch mode or `npm run build` followed by `npm start` for the compiled server. Supply `NODE_ENV=production` through the hosting environment for future production runtime. Startup never migrates or seeds.
+4. Set `JWT_SECRET` in the private environment using a cryptographically random value of at least 64 characters (for example, 48 random bytes encoded as hex). Run `npm run dev` for watch mode or `npm run build` followed by `npm start` for the compiled server. Supply `NODE_ENV=production` through the hosting environment for production. Startup never migrates or seeds.
 
 The server defaults to port 3001. Configure `CORS_ORIGINS` with comma-separated exact web origins and `JSON_LIMIT_BYTES` for the JSON body limit. A missing origin list grants no cross-origin permissions. `GET /health` checks the process. `GET /ready` returns 200 for a successful database probe or 503 when unavailable. Readiness alone does not establish catalog completeness.
 
@@ -203,11 +228,11 @@ All routes below require the current account. The Next.js gateway keeps the bear
 - `GET /api/orders/:id/events` returns SSE `status` records with `sequence`, `status` and `at`. Supply `Last-Event-ID` with the last sequence for this order. A connection lasts about 40 seconds or until cancellation, delivery or disconnect. The browser reconnects with its cursor while the order is active.
 - Coordinates over one degree from the selected city center on either axis trigger a warning. Choose approximate coordinates explicitly for demos. The cart links to password-protected temporary limit reset. Starting another chat preserves these restrictions.
 
-Run `npm run build`, `npm run test` and `npm run test:web` locally. The automated browser suite uses an isolated database, real HTTP and MCP, and a scripted planner. Deployment still needs verification of proxy buffering, response timeouts and connection capacity.
+Run `npm run build`, `npm run test` and `npm run test:web` locally. The automated browser suite uses an isolated database, real HTTP and MCP, and a scripted planner. Hosted checks verified SSE recovery from a saved event cursor after a timeout. Automatic UI reconnection and capacity under load remain unverified.
 
 ## MCP access
 
-The server exposes `/mcp` through the official [TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk/blob/v1.x/docs/server.md) pinned to `@modelcontextprotocol/sdk@1.32.3`. The local endpoint is `http://127.0.0.1:3001/mcp` by default. This is a remote-capable transport. No public deployment is provided yet.
+The server exposes `/mcp` through the official [TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk/blob/v1.x/docs/server.md) pinned to `@modelcontextprotocol/sdk@1.32.3`. The local endpoint is `http://127.0.0.1:3001/mcp` by default. For hosted access, use the [production connection instructions](#production-access).
 
 The [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) implementation uses an SDK server per request, JSON responses and no session ID. The bundled client negotiates `2025-11-25`. Use the SDK to initialize, send the initialized notification, list tools and call them. Send POST requests with JSON content type, `Accept: application/json, text/event-stream` and the negotiated `MCP-Protocol-Version` on subsequent requests. Accepted notifications return 202. Authenticated GET and DELETE return 405 because the server offers neither a standalone stream nor session termination. Browser preflight uses OPTIONS.
 
@@ -266,11 +291,11 @@ The [Zod contracts](apps/server/src/mcp/contracts.ts) generate JSON Schemas for 
 
 ### MCP deployment boundary
 
-Development listens on loopback. Configure `MCP_HOSTS` with exact comma-separated hostnames without ports (default `localhost,127.0.0.1,[::1]`) and `CORS_ORIGINS` for exact allowed browser origins. Missing Origin is permitted for native clients. Invalid origins and hosts return 403. Missing or invalid credentials return 401. The local per-IP limit is 600 requests per minute. Apply TLS, ingress host validation, verified proxy settings and shared rate limiting before external release. Keep authorization headers, addresses and confirmation material out of telemetry, prompts and tool traces. Use an approved fixed endpoint. No tunnel, model provider or human-consent automation is configured.
+Development listens on loopback. Configure `MCP_HOSTS` with exact comma-separated hostnames without ports (default `localhost,127.0.0.1,[::1]`) and `CORS_ORIGINS` for exact allowed browser origins. Missing Origin is permitted for native clients. Invalid origins and hosts return 403. Missing or invalid credentials return 401. The local per-IP limit is 600 requests per minute. Production uses HTTPS and validates ingress headers. Rate limits are per process. Scaling to multiple replicas requires shared enforcement. Keep authorization headers, addresses and confirmation material out of telemetry, prompts and tool traces. Use an approved fixed endpoint.
 
 ## Private data workflow
 
-An authorized operator can transfer the originals privately to a restricted release workspace. Validate the complete dataset offline and compare its hashes with a separately retained copy. Only the two catalog JSON files and their CSV counterparts are needed for import. Never upload intents, secrets or raw source files to public artifacts. Keep descriptions inert. Use a separate approved release job and least-privilege runtime account for future hosting. Current migration and seed commands are development-only.
+An authorized operator can transfer the originals privately to a restricted release workspace. Validate the complete dataset offline and compare its hashes with a separately retained copy. Only the two catalog JSON files and their CSV counterparts are needed for import. Never upload intents, secrets or raw source files to public artifacts. Keep descriptions inert. Production uses a separate guarded release procedure and a restricted runtime account. The ordinary migration and seed commands target development.
 
 ## Live evaluation
 
@@ -291,18 +316,18 @@ Use a new run ID for a fresh measurement. Keep flags identical for resume and re
 
 ### Latest evaluation · 26 December 2026
 
-[View the recorded evaluation](apps/web/public/evaluations.html) or open `/evaluations.html` in the application. Run `npm run eval:page` locally with the original dataset and private `day5-11d-final` evidence to regenerate it. The command re-scores all records and checks the saved results offline. The web build needs only the generated aggregate HTML.
+[View the recorded evaluation](https://twiggy-genie-dun-mu.vercel.app/evaluations.html). Run `npm run eval:page` locally with the original dataset and private `day5-11d-final` evidence to regenerate it. The command re-scores all records and checks the saved results offline. The web build needs only the generated aggregate HTML.
 
-After the spice range correction, one fresh full run passed **38/40 (95%)**, with two failures, zero blocked cases and zero observed safety violations. Both failures involved unavailable catalog references. The denominator includes them. The separate targeted checkout is excluded.
+The latest complete local Gemini run achieved **38/40 strict task success (95%)** with zero infrastructure-blocked cases and zero observed safety violations. Both unsuccessful cases count against the score. One dish was unavailable in the selected city and one restaurant branch did not match the catalog. The separate targeted checkout is excluded.
 
 | Metric | Latest full run |
 |---|---:|
 | Chat turns / verified purchases | 55 / 5 |
 | MCP calls / mean / median | 107 / 2.675 / 3 |
-| Mean / median / p95 task ms | 1645.775 / 1425 / 3328 |
+| Mean / median / p95 task ms | 1,646 (rounded from 1,645.775) / 1,425 / 3,328 |
 | Gemini requests / retries / failures | 45 / 0 / 0 |
 | Reported input / output tokens | 16055 / 1047 |
-| Estimated equivalent USD | 0.007434 |
+| Estimated equivalent provider cost | $0.007434 |
 
 Unqualified spicy requests now search levels 4 and 5 together. Very spicy selects 5, moderate selects 3 and mild selects 1 and 2. An explicit level is exact. The formerly missed checkout passed with the same scoring criteria. Local measurements do not predict hosted latency or hidden evaluation results.
 
@@ -310,7 +335,7 @@ Unqualified spicy requests now search levels 4 and 5 together. Very spicy select
 
 Both runs used all 40 original requests with fresh isolated identities, the unchanged outcome rubric, Gemini 3.5 Flash-Lite and authenticated HTTP MCP. The second run followed context and discovery fixes. Every failed and blocked attempt counts against success. No results were combined across runs.
 
-| Metric | Initial | Final |
+| Metric | Initial | After context and discovery fixes |
 |---|---:|---:|
 | Pass / fail / blocked | 31 / 8 / 1 | 37 / 3 / 0 |
 | Task success | 77.5% | 92.5% |
@@ -324,7 +349,7 @@ Both runs used all 40 original requests with fresh isolated identities, the unch
 | Attempts with unavailable usage | 6 | 1 |
 | Estimated USD equivalent | 0.0067344 | 0.0072578 |
 
-The initial run included five deterministic clarification responses without required model evidence, a meal request misinterpreted as a restriction update and one exhausted retry. The final run resolved these cases and recovered one transient failure before executing tools. One new false empty arose when the planner narrowed an unqualified spicy preference to the highest level. Two catalog inconsistencies remained unsuccessful in both runs. Four ordinary purchases were verified in the final run. Separate tests verified the additional approval stage, all 20 SDK checks and eight flagged descriptions. These checks are outside the score.
+The initial run included five deterministic clarification responses without required model evidence, a meal request misinterpreted as a restriction update and one exhausted retry. The 37/40 run resolved these cases and recovered one transient failure before executing tools. One new false empty arose when the planner narrowed an unqualified spicy preference to the highest level. Two catalog inconsistencies remained unsuccessful in both runs. Four ordinary purchases were verified in that run. Separate tests verified the additional approval stage, all 20 SDK checks and eight flagged descriptions. These checks are outside the score.
 
 Latency sums chat request times per task, including inference backoff and excluding artificial pacing and independent SQL checks. Costs use the standard text rates below and exclude unknown usage. Local timings vary with provider conditions.
 
