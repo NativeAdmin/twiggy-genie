@@ -121,6 +121,7 @@ export default function Home(){
       <button key={t.id} onClick={()=>open(t.id)} aria-current={cid===t.id?'page':undefined}><MessageCircle/><span>{t.title||'New conversation'}<small>{when(t.updatedAt)}</small></span></button>):
       <p>Your conversations will appear here.</p>}</div>
     <button onClick={()=>show('Account')}><Settings2/>Preferences</button>
+    <a className="p-2 underline" href="/evaluations.html">Evaluation results</a>
   </nav>
   const basket=<Basket settings={()=>{focusLimits(true);show("Account")}} cart={cart} mutate={mutate} checkout={()=>send('Checkout')}/>
   const alert=error&&<div className="notice" role="alert">{error}<button aria-label="Dismiss" onClick={()=>warn('')}><X/></button></div>

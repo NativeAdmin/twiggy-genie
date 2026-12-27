@@ -9,6 +9,8 @@ async function shot(page:Page,file:string){
   await mkdir(artifacts,{recursive:true})
   await page.screenshot({path:resolve(artifacts,file+'.png'),animations:'disabled'})
 }
+// The shared local backend accepts ten registrations per IP per minute.
+const registrations:number[]=[]
 async function signup(page:Page){
   const email=randomUUID()+'@example.invalid',password=randomUUID()+'Ab3'
   await page.goto('/')
@@ -17,6 +19,11 @@ async function signup(page:Page){
   await page.getByLabel('Display name').fill('Asha')
   await page.getByLabel('Email').fill(email)
   await page.locator('input[name=password]').fill(password)
+  if(registrations.length===10){
+    const remaining=registrations.shift()!+61000-Date.now()
+    if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining))
+  }
+  registrations.push(Date.now())
   await button(page,'Create account').click()
   await expect(page.getByRole('dialog')).toBeVisible()
   await page.getByRole('combobox',{name:'City',exact:true}).selectOption('Pune')
@@ -63,7 +70,15 @@ test('voice draft needs review and explicit send, with independent playback cont
       stop(){this.onresult?.({results:[[{transcript:'Recommend a meal'}]]});this.onend?.()}
     }
     Object.defineProperty(window,'SpeechRecognition',{value:Recognition,configurable:true})
-    Object.defineProperty(window,'speechSynthesis',{value:{cancel(){},speak(){}}})
+    // Native utterances only accept native SpeechSynthesisVoice objects.
+    Object.defineProperty(window,'SpeechSynthesisUtterance',{value:class {
+      constructor(public text:string){}
+    }})
+    const synth=Object.assign(new EventTarget(),{
+      getVoices:()=>[] as SpeechSynthesisVoice[],cancel(){},
+      speak(s:SpeechSynthesisUtterance){document.body.dataset.spoken=s.voice?.name}
+    })
+    Object.defineProperty(window,'speechSynthesis',{value:synth})
   })
   await signup(page)
   let sent=0
@@ -77,7 +92,12 @@ test('voice draft needs review and explicit send, with independent playback cont
   await chat(page,'Recommend dinner')
   expect(sent).toBe(1)
   await expect(page.getByLabel('Voice language')).toHaveValue('hi-IN')
+  await page.evaluate(()=>{
+    speechSynthesis.getVoices=()=>[{name:'Natural',lang:'hi-IN'} as SpeechSynthesisVoice]
+    speechSynthesis.dispatchEvent(new Event('voiceschanged'))
+  })
   await button(page,'Read aloud').click()
+  await expect(page.locator('body')).toHaveAttribute('data-spoken','Natural')
   await button(page,'Stop playback').click()
   await shot(page,'voice-desktop')
   await page.setViewportSize({width:390,height:844})
@@ -170,6 +190,8 @@ test('signup, onboarding, keyboard, secure cookie, settings, logout and login',a
   await expect(page.getByLabel('dairy')).toBeChecked()
   await button(page,'Sign out').click()
   await page.waitForURL('**/login')
+  expect((await page.request.get('/api/profile')).status()).toBe(401)
+  expect((await page.context().cookies()).some(c=>c.name==='twiggy-dev')).toBe(false)
   await page.getByLabel('Email').fill(email)
   await page.locator('input[name=password]').fill(password)
   await button(page,'Sign in').click()
@@ -283,6 +305,60 @@ test('rejects a stale tab approval after a newer preview',async({page})=>{
   expect(await orders(page)).toHaveLength(0)
 })
 
+test('fresh desktop and mobile sessions see login, private data stays protected and results are public',async({browser,baseURL})=>{
+  for(const width of [1280,390]){
+    const p=await browser.newPage({baseURL:baseURL!,viewport:{width,height:850},isMobile:width===390})
+    try{
+      const writes:string[]=[]
+      p.on('request',r=>{if(r.method()==='POST')writes.push(new URL(r.url()).pathname)})
+      await p.goto('/')
+      await expect(p).toHaveURL(/\/login$/)
+      await expect(p.getByLabel('Email')).toBeVisible()
+      await expect(button(p,'Sign up')).toBeVisible()
+      expect(writes).toEqual([])
+      for(const path of ['profile','cart','addresses','orders','genie/conversations','genie/memory']){
+        const response=await p.request.get('/api/'+path)
+        expect(response.status()).toBe(401)
+        expect(response.headers()['cache-control']).toContain('no-store')
+      }
+      for(const path of ['auth/demo','eval/token'])expect((await p.request.post('/api/'+path)).status()).toBe(404)
+      await p.getByText('Evaluation results').click()
+      await expect(p.locator('strong')).toHaveText('95%')
+      await expect(p.locator('main')).toContainText('38 / 40')
+      await expect(p.locator('main')).toContainText('0.007434')
+      expect(await p.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+      await p.context().addCookies([{name:'twiggy-dev',value:'invalid',url:baseURL!}])
+      await p.goto('/')
+      await expect(p).toHaveURL(/login\?expired/)
+    }finally{await p.close()}
+  }
+})
+test('independent accounts retain separate cart and conversation state after refresh',async({page,browser,baseURL})=>{
+  const second=await browser.newPage({baseURL:baseURL!})
+  try{
+    await signup(page)
+    await signup(second)
+    await chat(page,'Recommend dinner')
+    await page.locator('.food').filter({hasText:'Garden thali'}).getByRole('button').click()
+    await expect(button(page,'Increase Garden thali')).toBeEnabled()
+    await page.reload()
+    await expect(button(page,'Increase Garden thali')).toBeEnabled()
+    const fetchData=async(p:Page,path:string)=>{
+      const response=await p.request.get('/api/'+path)
+      expect(response.ok()).toBe(true)
+      expect(response.headers()['cache-control']).toContain('private, no-store')
+      return response.json()
+    }
+    expect((await fetchData(second,'cart')).items).toHaveLength(0)
+    expect((await fetchData(second,'genie/conversations')).conversations).toHaveLength(0)
+    expect((await fetchData(page,'genie/conversations')).conversations).toHaveLength(1)
+    expect((await fetchData(second,'addresses'))[0].id).not.toBe((await fetchData(page,'addresses'))[0].id)
+    await button(page,'Account settings').click()
+    await button(page,'Sign out').click()
+    await page.waitForURL('**/login')
+    await fetchData(second,'profile')
+  }finally{await second.close()}
+})
 test('coordinate warning, streaming constraints and private memory control',async({page})=>{
   await signup(page)
   await button(page,'Account settings').click()

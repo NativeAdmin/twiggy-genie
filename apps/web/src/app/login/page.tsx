@@ -31,6 +31,7 @@ export default function Login(){
       {error&&<p role="alert">{error}</p>}
       <button className="primary" disabled={busy}>{signup?'Create account':'Sign in'}{busy?<LoaderCircle className="animate-spin"/>:<ArrowRight/>}</button>
       <div className="text-center">{signup?'Already registered?':'New to Twiggy Genie?'} <button type="button" className="link" onClick={()=>{mode(!signup);warn('');reveal(false)}}>{signup?'Sign in':'Sign up'}</button></div>
+      <a className="text-center underline" href="/evaluations.html">Evaluation results</a>
     </form></section>
   </main>
 }

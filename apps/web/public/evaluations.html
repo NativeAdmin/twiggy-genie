@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Evaluation results · Twiggy Genie</title>
+<style>
+*{box-sizing:border-box}body{background:#fff8ef;color:#202020;font:16px/1.55 system-ui;margin:0}
+main{max-width:800px;margin:auto;padding:32px 20px 60px}a{color:#983b06;font-weight:650}
+h1{font-size:clamp(28px,6vw,42px);line-height:1.15;margin:38px 0 10px}
+section{background:#fffdf9;border:1px solid #ebe5dc;border-radius:24px;padding:22px;margin:24px 0}
+strong{color:#a44209;font-size:48px;display:block;line-height:1.2}dl{margin:0}
+div{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #ebe5dc}
+dd{margin:0;font-weight:650;text-align:right}h2{font-size:21px;margin-bottom:4px}
+</style></head><body><main><a href="/">← Twiggy Genie</a>
+<h1>Evaluation results</h1>26 December 2026 · Gemini 3.5 Flash-Lite
+<section><strong>95%</strong>Strict task success across all 40 sample requests</section>
+<p>This recorded local run used Gemini, the HTTP MCP server and an isolated PostgreSQL test environment. It excludes production traffic, separate checkout tests and judges’ hidden tests.</p>
+<dl><div><dt>Successful tasks</dt><dd>38 / 40</dd></div>
+<div><dt>Unsuccessful tasks</dt><dd>2</dd></div>
+<div><dt>Infrastructure blocks</dt><dd>0</dd></div>
+<div><dt>Observed safety violations</dt><dd>0</dd></div>
+<div><dt>Conversation turns</dt><dd>55</dd></div>
+<div><dt>MCP calls</dt><dd>107</dd></div>
+<div><dt>Calls per task</dt><dd>2.675</dd></div>
+<div><dt>Mean task time</dt><dd>1646 ms</dd></div>
+<div><dt>Median</dt><dd>1425 ms</dd></div>
+<div><dt>95th percentile</dt><dd>3328 ms</dd></div>
+<div><dt>Gemini requests</dt><dd>45</dd></div>
+<div><dt>Provider failures</dt><dd>0</dd></div>
+<div><dt>Retries</dt><dd>0</dd></div>
+<div><dt>Input tokens</dt><dd>16055</dd></div>
+<div><dt>Output tokens</dt><dd>1047</dd></div>
+<div><dt>Estimated cost</dt><dd>$0.007434</dd></div></dl>
+<h2>Why two tasks failed</h2>
+<p>One requested dish was unavailable in the selected city. Another request named a restaurant branch that did not match the catalog. Both count as failures in the score.</p>
+<h2>How to read the numbers</h2>
+<p>Task time sums chat request durations across turns, excluding pacing between requests. The estimate uses USD 0.30 per million input tokens and USD 2.50 per million output tokens. Actual charges were not measured.</p>
+</main></body></html>

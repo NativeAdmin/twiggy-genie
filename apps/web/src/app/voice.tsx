@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
+import {chooseVoice,spokenText} from './speech'
 import {Mic,Square,Volume2} from 'lucide-react'
 
 type Recognition={
@@ -44,13 +45,19 @@ export function Voice({reply,append,disabled}:{reply:string,append:(text:string)
   const [phase,setPhase]=useState<'idle'|'starting'|'listening'|'stopping'>('idle')
   const recording=phase!=='idle'
   const [interim,show]=useState('')
+  const voices=useRef<SpeechSynthesisVoice[]>([])
   const utterance=useRef<SpeechSynthesisUtterance|null>(null)
   const [speaking,speak]=useState(false)
   const [note,notify]=useState('')
   const active=useRef<Recognition|null>(null)
   useEffect(()=>{
     set({mic:!!device(),speaker:!!window.speechSynthesis&&!!window.SpeechSynthesisUtterance})
+    const synth=window.speechSynthesis
+    const refresh=()=>{voices.current=synth?.getVoices?.()??[]}
+    refresh()
+    synth?.addEventListener?.('voiceschanged',refresh)
     return ()=>{
+      synth?.removeEventListener?.('voiceschanged',refresh)
       const session=active.current
       active.current=null
       session?.abort()
@@ -119,8 +126,15 @@ export function Voice({reply,append,disabled}:{reply:string,append:(text:string)
   }
   function read(){
     if(speaking){utterance.current=null;window.speechSynthesis.cancel();speak(false);return}
-    const speech=new SpeechSynthesisUtterance(reply)
-    speech.lang=locale
+    notify('')
+    const text=spokenText(reply,locale)
+    if(!text)return notify('No readable reply available.')
+    const speech=new SpeechSynthesisUtterance(text)
+    const voice=chooseVoice(voices.current,locale)
+    if(voice)speech.voice=voice
+    speech.lang=voice?.lang??locale
+    speech.rate=0.96
+    speech.pitch=1
     utterance.current=speech
     speech.onend=()=>{if(utterance.current===speech)speak(false)}
     speech.onerror=()=>{if(utterance.current!==speech)return;speak(false);notify('Playback unavailable. Read the reply above.')}
@@ -140,6 +154,6 @@ export function Voice({reply,append,disabled}:{reply:string,append:(text:string)
     <span role="status">{phase==='starting'?'Starting microphone…':phase==='stopping'?'Finishing…':recording?'Listening…':note}</span>
     {interim&&!disabled&&<label>Interim transcript <input value={interim} onChange={e=>show(e.target.value)}/>
       <button type="button" onClick={()=>{const text=interim;cancel();append(text);notify('Review your draft.')}}>Use text</button></label>}
-    {support.mic&&<details><summary>Voice privacy</summary>Browser speech services may send audio or text off this device. Avoid sensitive information.</details>}
+    {(support.mic||support.speaker)&&<details><summary>Voice privacy</summary>Browser speech services may send audio or text off this device. Avoid sensitive information.</details>}
   </div>
 }

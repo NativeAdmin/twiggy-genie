@@ -28,12 +28,12 @@ Use the final, stable service domains, lowercase, without trailing slash, path o
 | GEMINI_API_KEY | Railway only | Yes | Runtime | Existing authorized provider key |
 | GENIE_MODEL | Railway | No | Runtime | gemini-3.5-flash-lite |
 | MCP_HOSTS | Railway | No | Runtime | <railway-host>,127.0.0.1 |
-| CORS_ORIGINS | Railway | No | Runtime | https://<vercel-host> |
+| CORS_ORIGINS | Railway | No | Runtime | https://twiggy-genie-dun-mu.vercel.app |
 | JSON_LIMIT_BYTES | Railway | No | Runtime | 65536 default |
 | TRAVEL_SPEED_KMH | Railway | No | Runtime | 20 default |
 | ORDER_MODE | Railway | No | Runtime | demo default or realtime |
 | ORDER_STEP_SECONDS | Railway | No | Runtime | 15 default, demo only |
-| WEB_ORIGIN | Vercel Production | No | Build and runtime | https://<vercel-host> |
+| WEB_ORIGIN | Vercel Production | No | Build and runtime | https://twiggy-genie-dun-mu.vercel.app |
 | BACKEND_ORIGIN | Vercel Production | No | Build and runtime | https://<railway-host> |
 | VERCEL | Vercel | No | Build and runtime | Automatic 1, keep system variables enabled |
 | RELEASE_DATABASE_URL | Local ignored .env.release only | Yes | Initial release | Direct TLS URL for database owner |
@@ -67,7 +67,7 @@ Migration, import and grants are separate stages. On failure keep traffic disabl
 ## Hosting settings after approval
 
 1. Railway project → empty service. Reserve the generated HTTPS domain before linking source. Use the repository main branch, root /, Railpack, one replica, no volumes, no pre-deploy command. Set the Railway variables above. Set Build to `npm run build:server` and Start to `node apps/server/dist/main.js`. Bind to the injected PORT on 0.0.0.0. Set HTTP healthcheck /ready, 300 s deploy timeout, restart on failure. Disable automatic deployments until manually approved. [Railpack Node](https://railpack.com/languages/node/) and [healthchecks](https://docs.railway.com/deployments/healthchecks).
-2. Reserve a stable Vercel production project name. Use that exact domain in CORS_ORIGINS. If the domain changes, correct the origin settings before acceptance. Connect Railway source only when the database is ready. Require /ready and the authenticated MCP check below to pass before routing web traffic.
+2. Use the permanent frontend origin listed above for both WEB_ORIGIN and CORS_ORIGINS, without a trailing slash. If the domain changes, correct the origin settings before acceptance. Connect Railway source only when the database is ready. Require /ready and the authenticated MCP check below to pass before routing web traffic.
 3. Vercel → Import Git repository. Select main, Next.js, [Node 24.x](https://vercel.com/docs/functions/runtimes/node-js/node-js-versions), root apps/web, [include source outside the root](https://vercel.com/docs/monorepos/monorepo-faq), install `cd ../.. && npm ci --include=dev`, build `npm run build` from apps/web, default Next.js output. Set only WEB_ORIGIN and BACKEND_ORIGIN on Production before the first build. Enable Fluid Compute. Do not add a rewrite to the backend. Restrict preview and automatic deployments. Verify the production URL matches WEB_ORIGIN.
 
 ## Verification after approval

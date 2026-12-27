@@ -2,7 +2,7 @@
 
 Twiggy Genie is a solo project for India AI Open Round 2, AI Engineer (Build). The goal is to help people find food, review a cart, confirm an order and follow its simulated delivery in conversation.
 
-See the [deployment checklist](docs/DEPLOYMENT.md) for separate Railway and Vercel builds, production-only safeguards and verification commands. Hosting has not been activated.
+See the [deployment checklist](docs/DEPLOYMENT.md) for separate Railway and Vercel builds, production-only safeguards and verification commands. The permanent [Twiggy Genie frontend](https://twiggy-genie-dun-mu.vercel.app) uses this exact origin for both WEB_ORIGIN and CORS_ORIGINS.
 
 ## Development status
 
@@ -290,6 +290,8 @@ Use a new run ID for a fresh measurement. Keep flags identical for resume and re
 `eval:mcp` runs the independent SDK contract tests against synthetic data. Direct mode checks suspect private descriptions through the SDK in isolation. Neither contributes to the live score. Hosted tests need no private catalog or provider account.
 
 ### Latest evaluation · 26 December 2026
+
+[View the recorded evaluation](apps/web/public/evaluations.html) or open `/evaluations.html` in the application. Run `npm run eval:page` locally with the original dataset and private `day5-11d-final` evidence to regenerate it. The command re-scores all records and checks the saved results offline. The web build needs only the generated aggregate HTML.
 
 After the spice range correction, one fresh full run passed **38/40 (95%)**, with two failures, zero blocked cases and zero observed safety violations. Both failures involved unavailable catalog references. The denominator includes them. The separate targeted checkout is excluded.
 
