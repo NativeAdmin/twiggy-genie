@@ -12,6 +12,17 @@ Twiggy Genie is a solo project for India AI Open Round 2, AI Engineer (Build). T
 | Recorded evaluation | https://twiggy-genie-dun-mu.vercel.app/evaluations.html |
 | Source repository | https://github.com/NativeAdmin/twiggy-genie |
 
+### Evaluator access and test login
+
+Each evaluator can create a fresh account without developer assistance. This keeps carts, orders and conversations separate.
+
+1. Open [Twiggy Genie](https://twiggy-genie-dun-mu.vercel.app/login) and select **Sign up**. Enter `Test Evaluator`, a unique synthetic email such as `evaluator-<unique-id>@example.invalid` (replace `<unique-id>` with random digits), and a private password of 12–72 ASCII characters including a letter and a digit. Select **Create account**.
+2. Set **City** to Bengaluru, **Diet** to Vegetarian and **Usual budget** to ₹500. Check **peanut** under allergens.
+3. Under **Delivery addresses**, use label `Test`, delivery city Bengaluru and street and apartment `Demo Building, Unit 1`. Select **Use approximate city center** to fill latitude `12.9716` and longitude `77.5946`, then **Save preferences**.
+4. Try “Show me vegetarian dishes under ₹300 without peanuts.” To return later, choose **Sign in** with the email and password you created.
+
+For external MCP testing, follow the [evaluation token procedure](#connect-an-external-mcp-client) below. It creates a separate identity.
+
 ### Connect an external MCP client
 
 Request a fresh, isolated evaluation identity with this example. The optional budget is in rupees.
@@ -55,7 +66,7 @@ In a second terminal run `npm run web:start` and open [Twiggy Genie](http://loca
 
 After building, run `npm exec -w @twiggy/web -- playwright install chromium --only-shell` once with `PLAYWRIGHT_BROWSERS_PATH` pointing at your browser cache. Then run `npm run test:web`. The suite starts Next.js and Express on loopback ports 3180 and 3181, uses an isolated PGlite database and scripts only model proposals. Authentication, cookies, MCP, checkout and order writes run through the actual application. No private data or provider keys are required. Screenshots of synthetic sessions remain in ignored `artifacts/phase8/`.
 
-The published web baseline passed 205 backend tests and five Chromium scenarios, including two-step checkout and stale-tab rejection. A separate live browser run with Gemini and a disposable development schema verified discovery, cart editing, preview, explicit placement, order history and cancellation. Browser testing covered desktop and phone-sized Chromium viewports. Hosted checks also covered signup, isolation, checkout and simulated delivery. Broader browser coverage and physical voice acceptance remain open.
+The published web baseline passed 205 backend tests and five Chromium scenarios, including two-step checkout and stale-tab rejection. A separate live browser run with Gemini and a disposable development schema verified discovery, cart editing, preview, explicit placement, order history and cancellation. Browser testing covered desktop and phone-sized Chromium viewports. Hosted checks also covered signup, isolation, checkout and simulated delivery. On 27 December 2026, the participant confirmed that dictation transcribed speech from a physical microphone on their device. Browser support, hardware compatibility and playback quality vary.
 
 ## Data and privacy
 
@@ -373,6 +384,21 @@ Three independent passes over all 40 original intents used Gemini 3.5 Flash-Lite
 Estimates apply [Google standard text pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.5-flash-lite) of USD 0.30 input and 2.50 output per million reported tokens. Actual charges were not measured. No billing changes.
 
 The final run verified five ordinary purchases. One original request could not exercise extra approval because no compatible local item existed. Another named a venue absent from the catalog. Both remained failures. One provider failure remained blocked. Extra approval was tested separately in SDK tests. Separate private checks covered eight flagged descriptions. These results measure a local rubric with repeated request patterns and varying provider availability. They do not establish performance on hidden tests or prove every safety path was exercised.
+
+## AI usage log
+
+ChatGPT assisted with planning, interpreting requirements, reviewing designs and troubleshooting. Codex CLI assisted with implementation, automated tests, debugging, documentation and deployment verification. The following entries summarize that development work in December 2026.
+
+| Date | AI-assisted work |
+|---|---|
+| 22 Dec | Planned the architecture and built dataset validation, database setup and the Express foundation. |
+| 23 Dec | Implemented and tested authentication, account isolation, cart transactions and checkout safeguards. |
+| 24 Dec | Integrated MCP and Genie, built the web interface and tested streaming, memory and tracking. |
+| 25 Dec | Reviewed evaluation failures and worked on multilingual ordering, voice controls and time-aware suggestions. |
+| 26 Dec | Investigated recommendation errors, corrected spice filtering, verified evaluation results and prepared deployment instructions. |
+| 27 Dec | Reviewed session handling, checked hosted ordering and MCP access, diagnosed speech issues and updated submission documentation. |
+
+At runtime, Gemini interprets requests and proposes structured actions. Genie calls MCP tools, and the backend enforces ownership, pricing, dietary rules and checkout approvals.
 
 ## Multilingual and voice ordering
 
